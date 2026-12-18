@@ -416,6 +416,7 @@ function build() {
   }
 
   setMode(mode);
+  addEventListener('keydown', startAmbience); renderer.domElement.addEventListener('pointerdown', startAmbience);
   renderer.domElement.addEventListener('pointermove', e => { mouseOn = true; mouseDown = (e.buttons & 1) === 1; });
   renderer.domElement.addEventListener('pointerdown', e => { if (e.button === 0) mouseDown = true; });
   addEventListener('pointerup', e => { if (e.button === 0) mouseDown = false; });
@@ -771,6 +772,63 @@ function setMode(m) {
 function finish(won, opts) { endRound(won, opts); saved.set(`best-${mode}`, best); }
 const ord = n => (n % 100 >= 11 && n % 100 <= 13) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th';
 
+// ---- ambient sound: hum near bodies, crackle near the edge, wind when boosting ----
+let amb = null, ambMuteT = 0, ambMuted = false;
+function startAmbience() {
+  if (amb) { amb.ctx.resume(); return; }
+  try {
+    const ctx = new AudioContext(), master = ctx.createGain();
+    master.gain.value = 1; master.connect(ctx.destination);
+    const loopOf = (seconds, fill) => { const b = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * seconds), ctx.sampleRate); fill(b.getChannelData(0), ctx.sampleRate); const src = ctx.createBufferSource(); src.buffer = b; src.loop = true; src.start(); return src; };
+    // Hum: two detuned tones that throb, and a soft buzz an octave up.
+    const humGain = ctx.createGain(); humGain.gain.value = 0; humGain.connect(master);
+    const hum = [80, 83.5, 160].map((f, i) => { const o = ctx.createOscillator(); o.type = i === 2 ? 'triangle' : 'sine'; o.frequency.value = f; const g = ctx.createGain(); g.gain.value = i === 2 ? 0.25 : 0.6; o.connect(g).connect(humGain); o.start(); return o; });
+    // Crackle: low rumble with random pops, like a fire.
+    const crackGain = ctx.createGain(); crackGain.gain.value = 0;
+    const crackHp = ctx.createBiquadFilter(); crackHp.type = 'highpass'; crackHp.frequency.value = 300;
+    const crack = loopOf(3, (d, sr) => {
+      let brown = 0;
+      for (let i = 0; i < d.length; i++) { brown = (brown + (Math.random() * 2 - 1) * 0.02) * 0.995; d[i] = brown * 1.5; }
+      for (let n = 0; n < 160; n++) { const at = Math.floor(Math.random() * (d.length - 800)), amp = 0.3 + Math.random() * 0.7, len = 40 + Math.random() * 500; for (let i = 0; i < len; i++) d[at + i] += (Math.random() * 2 - 1) * amp * Math.exp(-i / (len / 4)); }
+    });
+    crack.connect(crackHp).connect(crackGain).connect(master);
+    // Wind: white noise through a sweeping band-pass.
+    const windGain = ctx.createGain(); windGain.gain.value = 0;
+    const windBp = ctx.createBiquadFilter(); windBp.type = 'bandpass'; windBp.frequency.value = 600; windBp.Q.value = 0.8;
+    loopOf(2, d => { for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }).connect(windBp).connect(windGain).connect(master);
+    amb = { ctx, humGain, hum, crackGain, crack, windGain, windBp };
+  } catch {}
+}
+
+// How close the player's head is to another snake's body, 0 far .. 1 touching.
+function bodyNearness(p) {
+  let best = 99;
+  nearGrid(segGrid, p.pos.x, p.pos.y, p.pos.z, i => {
+    if (segO[i] === p.id) return false;
+    const d = Math.hypot(segX[i] - p.pos.x, segY[i] - p.pos.y, segZ[i] - p.pos.z) - segR[i] - p.r;
+    if (d < best) best = d;
+    return false;
+  });
+  return THREE.MathUtils.clamp(1 - best / 8, 0, 1);
+}
+
+function updateAmbience(p, edgeNear, dt) {
+  if (!amb) return;
+  ambMuteT -= dt;
+  if (ambMuteT <= 0) { ambMuteT = 0.25; ambMuted = saved.get('muted', false); }
+  const on = state === 'playing' && p?.alive && !ambMuted, t = amb.ctx.currentTime;
+  const body = on ? Math.pow(bodyNearness(p), 1.5) : 0;
+  amb.humGain.gain.setTargetAtTime(body * 0.22, t, 0.08);
+  amb.hum[0].frequency.setTargetAtTime(70 + body * 60, t, 0.1);
+  amb.hum[1].frequency.setTargetAtTime(73.5 + body * 66, t, 0.1);
+  amb.hum[2].frequency.setTargetAtTime(140 + body * 120, t, 0.1);
+  amb.crackGain.gain.setTargetAtTime(on ? edgeNear * 0.5 : 0, t, 0.1);
+  amb.crack.playbackRate.setTargetAtTime(0.8 + edgeNear * 0.7, t, 0.2);
+  const boosting = on && p.boost;
+  amb.windGain.gain.setTargetAtTime(boosting ? 0.16 : 0, t, boosting ? 0.06 : 0.25);
+  amb.windBp.frequency.setTargetAtTime(boosting ? 1500 : 500, t, 0.3);
+}
+
 // ---- drawing ----
 const _pads = new Set();
 function pollPad() {
@@ -879,6 +937,7 @@ function draw(dt, alpha = 1) {
     const ahead = Math.max(0, -_v.z) * 0.8;
     const glow = { l: Math.max(0, -_v.x), r: Math.max(0, _v.x), t: Math.max(0, _v.y), b: Math.max(0, -_v.y) };
     for (const k in glow) $(`glow-${k}`).style.opacity = Math.min(1, near * (glow[k] + ahead)).toFixed(3);
+    updateAmbience(p, near, dt);
     const fov = (camMode === 'first' ? 78 : 72) + (p.boost && p.alive ? 16 : 0);
     fovNow = THREE.MathUtils.damp(fovNow, fov, 6, dt);
     if (Math.abs(camera.fov - fovNow) > 0.01) { camera.fov = fovNow; camera.updateProjectionMatrix(); }
