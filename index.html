@@ -72,12 +72,13 @@
   <h1>CONTROLS</h1>
   <table>
     <tr><td class="key">Mouse</td><td>Steer toward the pointer (move it to take over)</td></tr>
-    <tr><td class="key">W S / ↑ ↓</td><td>Nose up, nose down</td></tr>
+    <tr><td class="key">W S / ↑ ↓</td><td>Nose down, nose up (inverted, like a plane)</td></tr>
+    <tr><td class="key">I</td><td>Invert up and down on or off</td></tr>
     <tr><td class="key">A D / ← →</td><td>Turn left, right</td></tr>
     <tr><td class="key">Space / click</td><td>Boost (burns length)</td></tr>
     <tr><td class="key">Shift</td><td>Barrel roll: a quick sideways dodge</td></tr>
     <tr><td class="key">C</td><td>First person or chase camera</td></tr>
-    <tr><td class="key">Gamepad</td><td>Left stick steer · A boost · LB/RB roll · Y camera · Start pause</td></tr>
+    <tr><td class="key">Gamepad</td><td>Left stick steer · A boost · LB/RB roll · Y camera · Back invert · Start pause</td></tr>
     <tr><td class="key">Esc / P</td><td>Pause, resume, back to all games</td></tr>
     <tr><td class="key">M</td><td>Sound on or off</td></tr>
     <tr><td class="key">?</td><td>This help</td></tr>
@@ -213,7 +214,7 @@ addEventListener('resize', () => {
 // frame for the screens, and once per simulation step inside update(), so a press is never lost or doubled.
 const ACTIONS = {
   left: ['ArrowLeft', 'KeyA'], right: ['ArrowRight', 'KeyD'], up: ['ArrowUp', 'KeyW'], down: ['ArrowDown', 'KeyS'],
-  action: ['Space', 'Enter'], roll: ['ShiftLeft', 'ShiftRight'], view: ['KeyC'], pause: ['Escape', 'KeyP'], leave: ['KeyQ'], mute: ['KeyM'], help: ['Slash'],
+  action: ['Space', 'Enter'], roll: ['ShiftLeft', 'ShiftRight'], view: ['KeyC'], invert: ['KeyI'], pause: ['Escape', 'KeyP'], leave: ['KeyQ'], mute: ['KeyM'], help: ['Slash'],
 };
 const _held = new Set(), _pressed = new Set(), _stepPressed = new Set();
 let _inStep = false;
@@ -288,7 +289,7 @@ let _helpFrom = 'title';
 // =============================================================================
 const R_START = 110, R_END = 42, MATCH_TIME = 240;
 const FIELD = 12, START_MASS = 20, PELLET_CAP = 4200, PELLETS_FIELD = 2300;
-const CRUISE = 12, BOOST = 22, TURN = 2.6, PATH_D = 0.25, PATH_N = 4096, MAX_SEGS = 320;
+const CRUISE = 12, BOOST = 22, TURN = 1.8, PATH_D = 0.25, PATH_N = 4096, MAX_SEGS = 320;
 const BOT_NAMES = ['Zephyr', 'Kite', 'Cirrus', 'Nimbus', 'Gale', 'Vortex', 'Stratus', 'Squall', 'Drift', 'Halo', 'Sirocco', 'Jet', 'Mistral', 'Updraft', 'Tempest', 'Aurora'];
 const COLS = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'orange', 'accent'];
 
@@ -320,7 +321,7 @@ function nearGrid(g, x, y, z, fn) {
 
 // ---- world state ----
 let snakes = [], player, R, clock, camMode = saved.get('cam', 'first'), mouseOn = false, mouseDown = false;
-let boostArmed = false, padX = 0, padY = 0, feedT = 0, eatTone = 0, eatT = 0, stepN = 0, endTimer = -1;
+let invert = saved.get('invert', true), boostArmed = false, padX = 0, padY = 0, feedT = 0, eatTone = 0, eatT = 0, stepN = 0, endTimer = -1;
 const SEG_CAP = FIELD * MAX_SEGS + 64;
 const segX = new Float32Array(SEG_CAP), segY = new Float32Array(SEG_CAP), segZ = new Float32Array(SEG_CAP), segR = new Float32Array(SEG_CAP), segO = new Int16Array(SEG_CAP);
 let segN = 0;
@@ -638,6 +639,8 @@ function update(dt) {
     yaw = -dz(pointer.x); pitch = dz(pointer.y);
   }
   if (Math.abs(padX) > 0.15 || Math.abs(padY) > 0.15) { yaw = -padX; pitch = -padY; }
+  if (invert) pitch = -pitch;
+  if (wasPressed('invert')) toggleInvert();
   if (player.alive) {
     player.yawT = yaw; player.pitchT = pitch;
     if (!isHeld('action') && !mouseDown) boostArmed = true;   // the key that started the round is not a boost
@@ -761,6 +764,8 @@ function update(dt) {
     return endRound(rank === 1, { title: rank === 1 ? 'SKY KING' : 'THE SKY CLOSED', detail: `Longest of ${alive.length} left: ${rank === 1 ? 'you' : alive[0].name} · you placed ${rank}${ord(rank)} at length ${Math.floor(player.mass)}` });
   }
 }
+function toggleInvert() { invert = !invert; saved.set('invert', invert); feed(invert ? 'Inverted: up dips the nose' : 'Not inverted: up raises the nose'); }
+function screenInput(code) { if (ACTIONS.invert.includes(code)) { toggleInvert(); return true; } return false; }
 const ord = n => (n % 100 >= 11 && n % 100 <= 13) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th';
 
 // ---- drawing ----
@@ -768,7 +773,7 @@ const _pads = new Set();
 function pollPad() {
   const pad = [...(navigator.getGamepads?.() ?? [])].find(p => p);
   padX = pad ? pad.axes[0] ?? 0 : 0; padY = pad ? pad.axes[1] ?? 0 : 0;
-  const map = [[0, 'Space'], [9, 'Escape'], [4, 'ShiftLeft'], [5, 'ShiftLeft'], [3, 'KeyC'], [7, 'Space']];
+  const map = [[0, 'Space'], [9, 'Escape'], [4, 'ShiftLeft'], [5, 'ShiftLeft'], [3, 'KeyC'], [7, 'Space'], [8, 'KeyI']];
   for (const [b, code] of map) {
     const down = !!pad?.buttons[b]?.pressed, key = b + code;
     if (down && !_pads.has(key)) { _pads.add(key); dispatchEvent(new KeyboardEvent('keydown', { code, key: code })); }
