@@ -308,6 +308,29 @@ function noise(seconds = 0.15, volume = 0.2, tone = 2000) {
   source.start(t);
 }
 
+// A water splash: a burst of spray (noise with a falling filter) and a scatter of bubbly blips.
+// It happens at the surface, so it skips the underwater muffle. Diving in is deeper and gulpier.
+function splashSound(out, vol = 1, pan = 0) {
+  if (_muted || _audio?.state !== 'running') return;
+  const ctx = _audio, t = ctx.currentTime, len = out ? 0.7 : 0.9, sp = ctx.createStereoPanner();
+  sp.pan.value = pan; sp.connect(ctx.destination);
+  const buf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * len), ctx.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (Math.random() < 0.25 ? 1 : 0.35);   // grainy, like droplets
+  const src = ctx.createBufferSource(), lp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter(), g = ctx.createGain();
+  src.buffer = buf; lp.type = 'lowpass'; hp.type = 'highpass'; hp.frequency.value = out ? 250 : 120;
+  lp.frequency.setValueAtTime(out ? 7000 : 3500, t); lp.frequency.exponentialRampToValueAtTime(out ? 900 : 400, t + len);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.3 * vol, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+  src.connect(hp).connect(lp).connect(g).connect(sp); src.start(t);
+  // Bubbles: short sine chirps sliding up, scattered through the splash.
+  for (let i = 0; i < (out ? 7 : 12); i++) {
+    const at = t + 0.03 + Math.random() * (out ? 0.35 : 0.6), f0 = (out ? 500 : 280) + Math.random() * 700;
+    const o = ctx.createOscillator(), og = ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(f0, at); o.frequency.exponentialRampToValueAtTime(f0 * 2.2, at + 0.06);
+    og.gain.setValueAtTime(0.0001, at); og.gain.exponentialRampToValueAtTime(0.06 * vol, at + 0.008); og.gain.exponentialRampToValueAtTime(0.0001, at + 0.07);
+    o.connect(og).connect(sp); o.start(at); o.stop(at + 0.08);
+  }
+}
+
 // A soft whoosh for a wingbeat: noise swept through a band-pass, eased in and out.
 let _flapBuf = null;
 function flapSound(strong, vol = 1, pan = 0) {
@@ -986,8 +1009,15 @@ function splash(s, out) {
   burst(s.pos.x, s.pos.y, s.pos.z, c2, 10, out ? 6 : 4);
   if (world === 'ocean') for (let i = 0; i < 40; i++) bubble(s.pos.x, s.pos.y, s.pos.z, s.r * 1.5, 0.3 + Math.random() * 0.4, 5);
   const near = player ? player.pos.distanceTo(s.pos) : 99;
-  if (s === player) { shake = Math.max(shake, out ? 0.25 : 0.35); noise(out ? 0.45 : 0.6, 0.22, out ? 1400 : 500); sound(out ? 180 : 320, 0.35, 'sine', out ? 420 : 90, 0.08); }
-  else if (near < 40) noise(0.4, 0.12 * (1 - near / 40), 800);
+  const ocean = world === 'ocean';
+  if (s === player) {
+    shake = Math.max(shake, out ? 0.25 : 0.35);
+    if (ocean) splashSound(out);
+    else { noise(out ? 0.45 : 0.6, 0.22, out ? 1400 : 500); sound(out ? 180 : 320, 0.35, 'sine', out ? 420 : 90, 0.08); }
+  } else if (near < 40) {
+    if (ocean) { _v.copy(s.pos).sub(camera.position).applyQuaternion(_q.copy(camera.quaternion).invert()); splashSound(out, 0.6 * (1 - near / 40), THREE.MathUtils.clamp(_v.x / (near + 1), -1, 1) * 0.8); }
+    else noise(0.4, 0.12 * (1 - near / 40), 800);
+  }
 }
 
 function kill(s, by, why) {
@@ -1270,7 +1300,7 @@ function finish(won, opts) { endRound(won, opts); saved.set(bestKey(mode), best)
 const bestKey = m => world === 'sun' ? `best-${m}` : `best-${world}-${m}`;
 const ord = n => (n % 100 >= 11 && n % 100 <= 13) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th';
 
-// ---- ambient sound: hum near bodies, crackle near the edge, wind when boosting ----
+// ---- ambient sound: hum near bodies, crackle (Sun) or surf (Ocean) near the edge, wind when boosting ----
 let amb = null, ambMuteT = 0, ambMuted = false;
 function startAmbience() {
   if (amb) { amb.ctx.resume(); return; }
@@ -1291,11 +1321,22 @@ function startAmbience() {
       for (let n = 0; n < 160; n++) { const at = Math.floor(Math.random() * (d.length - 800)), amp = 0.3 + Math.random() * 0.7, len = 40 + Math.random() * 500; for (let i = 0; i < len; i++) d[at + i] += (Math.random() * 2 - 1) * amp * Math.exp(-i / (len / 4)); }
     });
     crack.connect(crackHp).connect(crackGain).connect(master);
+    // Surf, for the Ocean: low rolling noise that swells and falls like waves, with a little fizz.
+    const surfGain = ctx.createGain(); surfGain.gain.value = 0;
+    const surfLp = ctx.createBiquadFilter(); surfLp.type = 'lowpass'; surfLp.frequency.value = 1100;
+    loopOf(6, (d, sr) => {
+      let brown = 0;
+      for (let i = 0; i < d.length; i++) {
+        const ph = i / sr, swell = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(ph * Math.PI * 2 / 3 - 1.2), 2);   // two waves per loop
+        brown = (brown + (Math.random() * 2 - 1) * 0.04) * 0.985;
+        d[i] = (brown * 2.2 + (Math.random() * 2 - 1) * 0.12 * swell) * swell;
+      }
+    }).connect(surfLp).connect(surfGain).connect(master);
     // Wind: white noise through a sweeping band-pass.
     const windGain = ctx.createGain(); windGain.gain.value = 0;
     const windBp = ctx.createBiquadFilter(); windBp.type = 'bandpass'; windBp.frequency.value = 600; windBp.Q.value = 0.8;
     loopOf(2, d => { for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }).connect(windBp).connect(windGain).connect(master);
-    amb = { ctx, lp, humGain, hum, crackGain, crack, windGain, windBp };
+    amb = { ctx, lp, humGain, hum, crackGain, crack, surfGain, windGain, windBp };
   } catch {}
 }
 
@@ -1321,7 +1362,9 @@ function updateAmbience(p, edgeNear, dt) {
   amb.hum[0].frequency.setTargetAtTime(70 + body * 60, t, 0.1);
   amb.hum[1].frequency.setTargetAtTime(73.5 + body * 66, t, 0.1);
   amb.hum[2].frequency.setTargetAtTime(140 + body * 120, t, 0.1);
-  amb.crackGain.gain.setTargetAtTime(on ? edgeNear * 0.5 : 0, t, 0.1);
+  const ocean = world === 'ocean';
+  amb.crackGain.gain.setTargetAtTime(on && !ocean ? edgeNear * 0.5 : 0, t, 0.1);
+  amb.surfGain.gain.setTargetAtTime(on && ocean ? edgeNear * 0.55 : 0, t, 0.15);
   amb.crack.playbackRate.setTargetAtTime(0.8 + edgeNear * 0.7, t, 0.2);
   const boosting = on && p.boost;
   amb.windGain.gain.setTargetAtTime(boosting ? 0.16 : 0, t, boosting ? 0.06 : 0.25);
@@ -1526,7 +1569,9 @@ function draw(dt, alpha = 1) {
     const ahead = Math.max(0, -_v.z) * 0.8;
     const glow = { l: Math.max(0, -_v.x), r: Math.max(0, _v.x), t: Math.max(0, _v.y), b: Math.max(0, -_v.y) };
     for (const k in glow) $(`glow-${k}`).style.opacity = Math.min(1, near * (glow[k] + ahead)).toFixed(3);
-    updateAmbience(p, near, dt);
+    // Above the water the waves stay audible, fading with height.
+    const surfNear = world === 'ocean' && p.air && state === 'playing' ? THREE.MathUtils.clamp(1 - (p.ipos.length() - R) / 25, 0, 1) * 0.8 : near;
+    updateAmbience(p, surfNear, dt);
     const fov = (camMode === 'first' ? 78 : 72) + (p.boost && p.alive ? 16 : 0);
     fovNow = THREE.MathUtils.damp(fovNow, fov, 6, dt);
     if (Math.abs(camera.fov - fovNow) > 0.01) { camera.fov = fovNow; camera.updateProjectionMatrix(); }
