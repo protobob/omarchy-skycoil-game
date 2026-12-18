@@ -665,9 +665,6 @@ function update(dt) {
     const turn = TURN * (1 - Math.min(0.35, (s.r - 0.5) * 0.14));
     _q.setFromAxisAngle(AX_Y, s.yaw * turn * dt); s.q.multiply(_q);
     _q.setFromAxisAngle(AX_X, s.pitch * turn * dt); s.q.multiply(_q);
-    // Keep wings level, gently, so up stays up.
-    _v.set(1, 0, 0).applyQuaternion(s.q);
-    _q.setFromAxisAngle(AX_Z, -_v.y * 1.8 * dt); s.q.multiply(_q);
     s.q.normalize();
     s.fwd.set(0, 0, -1).applyQuaternion(s.q);
     const spd = s.boost ? BOOST : CRUISE;
