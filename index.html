@@ -1,0 +1,1014 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skycoil</title>
+<meta name="description" content="First-person flying snakes in an open sky">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--foreground); font-family: ui-monospace, "JetBrainsMono Nerd Font", monospace; }
+  canvas { display: block; }
+  #hud { position: fixed; inset: 16px 20px auto 20px; display: flex; justify-content: space-between; align-items: flex-start; font-size: 20px; pointer-events: none; text-shadow: 0 1px 3px color-mix(in srgb, var(--background) 80%, transparent); }
+  #hud .big { font-size: 34px; color: var(--accent); }
+  #top { text-align: center; letter-spacing: 2px; }
+  #feed { font-size: 15px; margin-top: 6px; min-height: 18px; }
+  #board { font-size: 15px; text-align: right; line-height: 1.45; min-width: 190px; }
+  #board .me { color: var(--accent); }
+  #radar { position: fixed; right: 18px; bottom: 18px; width: 190px; height: 190px; pointer-events: none; }
+  #warn { position: fixed; left: 50%; top: 22%; transform: translateX(-50%); font-size: 26px; letter-spacing: 6px; color: var(--red); display: none; pointer-events: none; }
+  #reticle, #aim { position: fixed; left: 50%; top: 50%; pointer-events: none; border-radius: 50%; transform: translate(-50%, -50%); }
+  #reticle { width: 10px; height: 10px; border: 2px solid color-mix(in srgb, var(--foreground) 70%, transparent); }
+  #aim { width: 22px; height: 22px; border: 2px solid var(--accent); opacity: 0; }
+  body.playing { cursor: none; }
+  .hide { display: none !important; }
+  .screen { position: fixed; inset: 0; display: none; place-items: center; text-align: center; pointer-events: none; background: color-mix(in srgb, var(--background) 45%, transparent); }
+  .screen.show { display: grid; }
+  .screen > div { padding: 28px 44px; border-radius: 14px; background: color-mix(in srgb, var(--background) 88%, transparent); border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent); }
+  .screen button, .screen [data-click] { pointer-events: auto; }
+  .screen h1 { margin: 0 0 16px; font-size: 64px; letter-spacing: 4px; color: var(--accent); }
+  .screen p { margin: 8px 0; font-size: 18px; }
+  .key { color: var(--accent); }
+  .dim { color: color-mix(in srgb, var(--foreground) 55%, var(--background)); }
+  #help table { margin: 12px auto; border-spacing: 20px 6px; font-size: 18px; text-align: left; }
+</style>
+<!-- three.js 0.180 and its bloom passes, as one global THREE. Game Vibes keeps
+     three.min.js beside the games, since a page opened from a file can load a
+     script next to it but not a module. -->
+<script src="../three.min.js"></script>
+</head>
+<body>
+<div id="hud">
+  <div><div><span class="big" id="score">0</span> <span class="dim">LENGTH</span></div><div class="dim">BEST <span id="best">—</span></div><div id="feed"></div></div>
+  <div id="top"><span id="clock">4:00</span> · <span id="alive">12</span> ALIVE</div>
+  <div id="board"></div>
+</div>
+<canvas id="radar" width="380" height="380"></canvas>
+<div id="warn">EDGE OF THE SKY</div>
+<div id="reticle"></div><div id="aim"></div>
+
+<div id="title" class="screen show"><div>
+  <h1>SKYCOIL</h1>
+  <p>Fly, eat the glowing orbs, grow long, and make the other snakes crash into you.</p>
+  <p>Last snake flying wins, or the longest when the sky closes in.</p>
+  <p><span class="key">Mouse</span> or <span class="key">WASD</span> to steer · <span class="key">Space</span> or <span class="key">click</span> to boost · <span class="key">Shift</span> barrel roll · <span class="key">C</span> camera</p>
+  <p>Press <span class="key">Space</span> to fly</p>
+  <p class="dim">? for all controls</p>
+</div></div>
+
+<div id="paused" class="screen"><div>
+  <h1>PAUSED</h1>
+  <p>Press <span class="key">Esc</span> to resume</p>
+  <p class="leave">Press <span class="key">Q</span> to go back to Game Vibes</p>
+</div></div>
+
+<div id="over" class="screen"><div>
+  <h1 id="over-title">GAME OVER</h1>
+  <p id="over-detail"></p>
+  <p id="over-best" class="key"></p>
+  <p>Press <span class="key">Space</span> to fly again</p>
+</div></div>
+
+<div id="help" class="screen"><div>
+  <h1>CONTROLS</h1>
+  <table>
+    <tr><td class="key">Mouse</td><td>Steer toward the pointer (move it to take over)</td></tr>
+    <tr><td class="key">W S / ↑ ↓</td><td>Nose up, nose down</td></tr>
+    <tr><td class="key">A D / ← →</td><td>Turn left, right</td></tr>
+    <tr><td class="key">Space / click</td><td>Boost (burns length)</td></tr>
+    <tr><td class="key">Shift</td><td>Barrel roll: a quick sideways dodge</td></tr>
+    <tr><td class="key">C</td><td>First person or chase camera</td></tr>
+    <tr><td class="key">Gamepad</td><td>Left stick steer · A boost · LB/RB roll · Y camera · Start pause</td></tr>
+    <tr><td class="key">Esc / P</td><td>Pause, resume, back to all games</td></tr>
+    <tr><td class="key">M</td><td>Sound on or off</td></tr>
+    <tr><td class="key">?</td><td>This help</td></tr>
+  </table>
+  <p class="dim">The radar shows snakes around you: ▲ above, ▼ below. Press any key to close</p>
+</div></div>
+
+<script type="module">
+
+// =============================================================================
+// SETTINGS — change these.
+// NAME namespaces saved data. PALETTE is the desktop's theme, which Game Vibes hands the game
+// as it opens; the colours written here only stand in without one, so leave them and take
+// every colour in the game from PALETTE.
+// =============================================================================
+const NAME = 'skycoil';
+const PALETTE = themed({
+  mode: 'dark',
+  background: '#1a1b26', foreground: '#a9b1d6', accent: '#7aa2f7', muted: '#414868',
+  red: '#f7768e', green: '#9ece6a', yellow: '#e0af68', blue: '#7aa2f7', magenta: '#ad8ee6', cyan: '#449dab', orange: '#eb927b',
+});
+const BEST_IS = 'higher';                 // 'lower' for times and move counts: then only a won round can set it
+const formatScore = value => Math.floor(value).toLocaleString();
+const KEY_REPEAT = false;                 // true: a held move key repeats, for cursors on boards and cards
+
+// =============================================================================
+// THE FRAME, PART ONE: what the game builds on. Keep it; change only ACTIONS, the camera,
+// the lights and the fog. The game may use: renderer, scene, camera, sun, fitCamera, saved,
+// FIXED_SEED, random, isHeld, wasPressed, pointer, wasClicked, pick, pickPlane, sound, noise,
+// score, best, state, shake, $. Names starting with _ are the frame's alone.
+// =============================================================================
+
+// omarchy-games-vibes-launch opens the game as index.html#palette=<the current theme as JSON>, and
+// `omarchy agent look page --theme` does the same for another theme. #seed=1 replays the same round.
+function launchParam(name) {
+  return new URLSearchParams(location.hash.slice(1)).get(name);
+}
+
+function themed(fallback) {
+  let current = {};
+  try { current = JSON.parse(launchParam('palette') ?? '{}'); } catch {}
+  const palette = { ...fallback };
+  for (const key of Object.keys(fallback)) {
+    const value = current[key];
+    if (key === 'mode' ? value === 'light' || value === 'dark' : /^#[0-9a-f]{6}$/i.test(value ?? '')) palette[key] = value;
+  }
+  return palette;
+}
+
+for (const [key, value] of Object.entries(PALETTE)) document.documentElement.style.setProperty(`--${key}`, value);
+
+// Saved data. Storage can fail or hold junk; the game must still run.
+const saved = {
+  get(key, fallback) { try { const v = JSON.parse(localStorage.getItem(`omarchy-game:${NAME}:${key}`)); return v ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(`omarchy-game:${NAME}:${key}`, JSON.stringify(value)); } catch {} },
+  remove(key) { try { localStorage.removeItem(`omarchy-game:${NAME}:${key}`); } catch {} },
+};
+
+// Seeded randomness, so #seed=1 plays the same round on every run.
+const FIXED_SEED = launchParam('seed') !== null;
+let _seed = Number(launchParam('seed') ?? Date.now()) >>> 0;
+function random() {
+  _seed = (_seed + 0x6d2b79f5) >>> 0;
+  let t = Math.imul(_seed ^ (_seed >>> 15), _seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+// Without WebGL nothing can draw, so say so in the window rather than show a title screen that never starts.
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+} catch (error) {
+  for (const screen of document.querySelectorAll('.screen, #hud')) screen.remove();
+  document.body.insertAdjacentHTML('beforeend', '<div class="screen show"><div><h1>NO 3D</h1><p>This game needs WebGL, and the browser could not start it on this computer.</p><p class="dim"></p></div></div>');
+  document.querySelector('.screen .dim').textContent = error.message;
+  throw error;
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(PALETTE.background);
+scene.fog = new THREE.Fog(PALETTE.background, 60, 240);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+
+// Lit this way, a MeshStandardMaterial shows close to its PALETTE colour in dark and light themes alike.
+const _light = PALETTE.mode === 'light';
+scene.add(new THREE.HemisphereLight('#ffffff', PALETTE.background, _light ? 0.7 : 0.9));
+const sun = new THREE.DirectionalLight('#ffffff', _light ? 1.2 : 1.5);
+sun.position.set(6, 15, 8);
+sun.castShadow = false;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 50 });
+scene.add(sun);
+
+// Aim the camera down at a width × depth area around target, tilted from the horizontal, and back it
+// off until all four corners of the area are inside the window with a margin. Call it from resized().
+function fitCamera(width, depth, { tilt = 0.9, target = [0, 0, 0], margin = 0.9 } = {}) {
+  const corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, z]) => new THREE.Vector3(target[0] + x * width / 2, target[1], target[2] + z * depth / 2));
+  const place = distance => {
+    camera.position.set(target[0], target[1] + distance * Math.sin(tilt), target[2] + distance * Math.cos(tilt));
+    camera.lookAt(...target);
+    camera.updateMatrixWorld();
+  };
+  const fits = () => corners.every(corner => {
+    if (corner.clone().applyMatrix4(camera.matrixWorldInverse).z >= 0) return false;   // behind the camera
+    const p = corner.clone().project(camera);
+    return Math.abs(p.x) <= margin && Math.abs(p.y) <= margin;
+  });
+  let near = 0.5, far = 1000;
+  for (let i = 0; i < 40; i++) {
+    const distance = (near + far) / 2;
+    place(distance);
+    if (fits()) far = distance; else near = distance;
+  }
+  place(far);
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  if (typeof resized === 'function') resized();
+});
+
+// Keys. isHeld() is what is down now. wasPressed() is what went down since it was last asked: once per
+// frame for the screens, and once per simulation step inside update(), so a press is never lost or doubled.
+const ACTIONS = {
+  left: ['ArrowLeft', 'KeyA'], right: ['ArrowRight', 'KeyD'], up: ['ArrowUp', 'KeyW'], down: ['ArrowDown', 'KeyS'],
+  action: ['Space', 'Enter'], roll: ['ShiftLeft', 'ShiftRight'], view: ['KeyC'], pause: ['Escape', 'KeyP'], leave: ['KeyQ'], mute: ['KeyM'], help: ['Slash'],
+};
+const _held = new Set(), _pressed = new Set(), _stepPressed = new Set();
+let _inStep = false;
+const isHeld = action => ACTIONS[action].some(code => _held.has(code));
+const wasPressed = action => ACTIONS[action].some(code => (_inStep ? _stepPressed : _pressed).has(code));
+addEventListener('keydown', event => {
+  if (Object.values(ACTIONS).flat().includes(event.code)) event.preventDefault();
+  const moving = ['left', 'right', 'up', 'down'].some(action => ACTIONS[action].includes(event.code));
+  if (!event.repeat || (KEY_REPEAT && moving)) { _pressed.add(event.code); _stepPressed.add(event.code); }
+  _held.add(event.code);
+  _unlockSound();
+});
+addEventListener('keyup', event => _held.delete(event.code));
+addEventListener('blur', () => _held.clear());
+
+// The mouse, for games that want it. pointer.x/y run -1..1 across the window; wasClicked(button) works
+// like wasPressed (0 left, 1 middle, 2 right); pick(objects) is the nearest hit under the pointer, or null.
+const pointer = new THREE.Vector2(), _clicks = new Set(), _stepClicks = new Set(), _raycaster = new THREE.Raycaster();
+const wasClicked = (button = 0) => (_inStep ? _stepClicks : _clicks).has(button);
+renderer.domElement.addEventListener('pointermove', event => pointer.set(event.clientX / innerWidth * 2 - 1, -(event.clientY / innerHeight) * 2 + 1));
+renderer.domElement.addEventListener('pointerdown', event => { _clicks.add(event.button); _stepClicks.add(event.button); _unlockSound(); });
+renderer.domElement.addEventListener('contextmenu', event => event.preventDefault());
+document.addEventListener('mousedown', event => { if (event.target.closest('button')) event.preventDefault(); });  // a clicked button must not keep focus for Space
+function pick(objects) {
+  _raycaster.setFromCamera(pointer, camera);
+  return _raycaster.intersectObjects(objects, true)[0] ?? null;
+}
+function pickPlane(y = 0) {
+  _raycaster.setFromCamera(pointer, camera);
+  return _raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), new THREE.Vector3());
+}
+
+// Sound, synthesized so the game stays one file. Browsers allow it only after a key press or click.
+let _audio = null, _muted = saved.get('muted', false);
+function _unlockSound() {
+  try { _audio ??= new AudioContext(); _audio.resume(); } catch {}
+}
+function sound(freq = 440, seconds = 0.1, type = 'square', slideTo = freq, volume = 0.15) {
+  if (_muted || _audio?.state !== 'running') return;
+  const t = _audio.currentTime, osc = _audio.createOscillator(), gain = _audio.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(1, slideTo), t + seconds);
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+  osc.connect(gain).connect(_audio.destination);
+  osc.start(t);
+  osc.stop(t + seconds);
+}
+// Noise for knocks, thuds, explosions and mechanical clicks: lower `tone` sounds duller.
+function noise(seconds = 0.15, volume = 0.2, tone = 2000) {
+  if (_muted || _audio?.state !== 'running') return;
+  const t = _audio.currentTime, buffer = _audio.createBuffer(1, Math.ceil(_audio.sampleRate * seconds), _audio.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const source = _audio.createBufferSource(), filter = _audio.createBiquadFilter(), gain = _audio.createGain();
+  source.buffer = buffer;
+  filter.type = 'lowpass';
+  filter.frequency.value = tone;
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+  source.connect(filter).connect(gain).connect(_audio.destination);
+  source.start(t);
+}
+
+const $ = id => document.getElementById(id);
+let state = 'title', score = 0, best = saved.get('best', null), shake = 0;
+let _helpFrom = 'title';
+
+// =============================================================================
+// THE GAME — Skycoil: flying snakes inside a shrinking sphere of sky.
+// =============================================================================
+const R_START = 110, R_END = 42, MATCH_TIME = 240;
+const FIELD = 12, START_MASS = 20, PELLET_CAP = 4200, PELLETS_FIELD = 2300;
+const CRUISE = 12, BOOST = 22, TURN = 2.6, PATH_D = 0.25, PATH_N = 4096, MAX_SEGS = 320;
+const BOT_NAMES = ['Zephyr', 'Kite', 'Cirrus', 'Nimbus', 'Gale', 'Vortex', 'Stratus', 'Squall', 'Drift', 'Halo', 'Sirocco', 'Jet', 'Mistral', 'Updraft', 'Tempest', 'Aurora'];
+const COLS = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'orange', 'accent'];
+
+const radiusOf = m => 0.5 + Math.min(2.5, Math.sqrt(m) * 0.06);
+const segsOf = m => Math.min(MAX_SEGS, 6 + Math.floor(m * 0.45));
+const AX_X = new THREE.Vector3(1, 0, 0), AX_Y = new THREE.Vector3(0, 1, 0), AX_Z = new THREE.Vector3(0, 0, 1);
+const _q = new THREE.Quaternion(), _qi = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
+const _m = new THREE.Matrix4(), _s = new THREE.Vector3(), _c = new THREE.Color();
+
+// ---- spatial hash: a counting sort into 32k buckets, rebuilt without allocating ----
+const CS = 6, HB = 1 << 15, HMASK = HB - 1;
+const hcell = (cx, cy, cz) => (((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) >>> 0) & HMASK;
+function makeGrid(cap) { return { start: new Int32Array(HB + 1), cur: new Int32Array(HB), items: new Int32Array(cap), cell: new Int32Array(cap) }; }
+function buildGrid(g, n, X, Y, Z, ok) {
+  g.start.fill(0);
+  for (let i = 0; i < n; i++) { if (!ok(i)) { g.cell[i] = -1; continue; } const c = hcell(Math.floor(X[i] / CS), Math.floor(Y[i] / CS), Math.floor(Z[i] / CS)); g.cell[i] = c; g.start[c + 1]++; }
+  for (let c = 0; c < HB; c++) g.start[c + 1] += g.start[c];
+  g.cur.set(g.start.subarray(0, HB));
+  for (let i = 0; i < n; i++) if (g.cell[i] >= 0) g.items[g.cur[g.cell[i]]++] = i;
+}
+function nearGrid(g, x, y, z, fn) {
+  const cx = Math.floor(x / CS), cy = Math.floor(y / CS), cz = Math.floor(z / CS);
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+    const c = hcell(cx + dx, cy + dy, cz + dz);
+    for (let k = g.start[c]; k < g.start[c + 1]; k++) if (fn(g.items[k])) return true;
+  }
+  return false;
+}
+
+// ---- world state ----
+let snakes = [], player, R, clock, camMode = saved.get('cam', 'first'), mouseOn = false, mouseDown = false;
+let padX = 0, padY = 0, feedT = 0, eatTone = 0, eatT = 0, stepN = 0, endTimer = -1;
+const SEG_CAP = FIELD * MAX_SEGS + 64;
+const segX = new Float32Array(SEG_CAP), segY = new Float32Array(SEG_CAP), segZ = new Float32Array(SEG_CAP), segR = new Float32Array(SEG_CAP), segO = new Int16Array(SEG_CAP);
+let segN = 0;
+const segGrid = makeGrid(SEG_CAP), pelGrid = makeGrid(PELLET_CAP);
+const pX = new Float32Array(PELLET_CAP), pY = new Float32Array(PELLET_CAP), pZ = new Float32Array(PELLET_CAP), pV = new Float32Array(PELLET_CAP), pC = new Uint8Array(PELLET_CAP), pA = new Uint8Array(PELLET_CAP);
+let pFieldCount = 0;
+const rocks = [];
+
+// ---- meshes ----
+let bodyMesh, pelletMesh, rockGroup, skyShell, dust, speedLines, sparks, composer = null;
+const heads = [], palCols = COLS.map(k => new THREE.Color(PALETTE[k]));
+const SPARK_N = 900, spPos = new Float32Array(SPARK_N * 3), spVel = new Float32Array(SPARK_N * 3), spCol = new Float32Array(SPARK_N * 3), spLife = new Float32Array(SPARK_N);
+let spNext = 0;
+const LINES = 70, lnPos = new Float32Array(LINES * 6), lnSeed = [];
+let lineAlpha = 0, fovNow = 72, rollVis = 0, camQ = new THREE.Quaternion(), camP = new THREE.Vector3();
+
+function build() {
+  camera.far = 700; camera.near = 0.08; camera.updateProjectionMatrix();
+  scene.add(camera);
+  const dark = PALETTE.mode === 'dark';
+
+  // The edge of the sky: a latitude/longitude cage drawn on a canvas.
+  const tc = document.createElement('canvas'); tc.width = 1024; tc.height = 512;
+  const g = tc.getContext('2d');
+  g.strokeStyle = '#ffffff'; g.lineWidth = 1.5;
+  for (let i = 0; i <= 32; i++) { g.beginPath(); g.moveTo(i * 32, 0); g.lineTo(i * 32, 512); g.stroke(); }
+  for (let i = 0; i <= 16; i++) { g.beginPath(); g.moveTo(0, i * 32); g.lineTo(1024, i * 32); g.stroke(); }
+  const tex = new THREE.CanvasTexture(tc); tex.colorSpace = THREE.SRGBColorSpace;
+  skyShell = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), new THREE.MeshBasicMaterial({ map: tex, color: PALETTE.red, transparent: true, opacity: 0.35, side: THREE.BackSide, depthWrite: false, fog: false }));
+  scene.add(skyShell);
+
+  const dotC = document.createElement('canvas'); dotC.width = dotC.height = 32;
+  { const d = dotC.getContext('2d'), gr = d.createRadialGradient(16, 16, 0, 16, 16, 16); gr.addColorStop(0, '#fff'); gr.addColorStop(0.5, 'rgba(255,255,255,0.8)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); d.fillStyle = gr; d.fillRect(0, 0, 32, 32); }
+  const dotTex = new THREE.CanvasTexture(dotC);
+  // Dust motes, so speed and direction can be felt in open air.
+  const dn = 2600, dp = new Float32Array(dn * 3);
+  for (let i = 0; i < dn; i++) { _v.randomDirection().multiplyScalar(Math.cbrt(Math.random()) * R_START); dp.set([_v.x, _v.y, _v.z], i * 3); }
+  const dg = new THREE.BufferGeometry(); dg.setAttribute('position', new THREE.BufferAttribute(dp, 3));
+  dust = new THREE.Points(dg, new THREE.PointsMaterial({ color: new THREE.Color(PALETTE.foreground).lerp(new THREE.Color(PALETTE.background), 0.45), size: 0.22, sizeAttenuation: true, map: dotTex, transparent: true, depthWrite: false }));
+  scene.add(dust);
+
+  // Snake bodies: every segment of every snake in one instanced mesh.
+  bodyMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 9), new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.1 }), SEG_CAP);
+  bodyMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  bodyMesh.setColorAt(0, _c.set('#ffffff'));
+  bodyMesh.frustumCulled = false;
+  scene.add(bodyMesh);
+
+  pelletMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshBasicMaterial(), PELLET_CAP);
+  pelletMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  pelletMesh.setColorAt(0, _c.set('#ffffff'));
+  pelletMesh.frustumCulled = false;
+  scene.add(pelletMesh);
+
+  // Heads: a stretched sphere, two eyes and a glowing snout ring.
+  const headGeo = new THREE.SphereGeometry(1, 20, 14), eyeGeo = new THREE.SphereGeometry(1, 12, 10);
+  const white = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.2 }), black = new THREE.MeshBasicMaterial({ color: '#0b0b10' });
+  for (let i = 0; i < FIELD; i++) {
+    const grp = new THREE.Group(), mat = new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.15, emissiveIntensity: dark ? 0.35 : 0.1 });
+    const head = new THREE.Mesh(headGeo, mat); head.scale.set(1.05, 0.85, 1.35); grp.add(head);
+    for (const sx of [-1, 1]) {
+      const e = new THREE.Mesh(eyeGeo, white); e.scale.setScalar(0.36); e.position.set(sx * 0.52, 0.32, -0.85); grp.add(e);
+      const p = new THREE.Mesh(eyeGeo, black); p.scale.setScalar(0.18); p.position.set(sx * 0.58, 0.36, -1.12); grp.add(p);
+    }
+    grp.userData.mat = mat;
+    scene.add(grp); heads.push(grp);
+  }
+
+  // Floating rock islands with grassy caps.
+  rockGroup = new THREE.Group(); scene.add(rockGroup);
+  const rockMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(PALETTE.muted).lerp(new THREE.Color(PALETTE.foreground), 0.15), roughness: 0.95, flatShading: true });
+  const capMat = new THREE.MeshStandardMaterial({ color: PALETTE.green, roughness: 0.8, flatShading: true });
+  const rr = () => random();
+  for (let tries = 0; rocks.length < 11 && tries < 400; tries++) {
+    const rad = 4 + rr() * 7;
+    _v.set(rr() * 2 - 1, rr() * 2 - 1, rr() * 2 - 1);
+    if (_v.length() > 1) continue;
+    _v.multiplyScalar(R_END - rad - 2);
+    if (_v.length() < 14) continue;
+    if (rocks.some(k => k.p.distanceTo(_v) < k.r + rad + 10)) continue;
+    rocks.push({ p: _v.clone(), r: rad });
+    const isl = new THREE.Group(); isl.position.copy(_v);
+    const top = new THREE.Mesh(new THREE.DodecahedronGeometry(rad, 1), rockMat); top.scale.set(1, 0.55, 1); isl.add(top);
+    const under = new THREE.Mesh(new THREE.ConeGeometry(rad * 0.85, rad * 1.5, 7), rockMat); under.rotation.x = Math.PI; under.position.y = -rad * 0.9; isl.add(under);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.92, rad * 0.98, rad * 0.18, 9), capMat); cap.position.y = rad * 0.5; isl.add(cap);
+    isl.rotation.y = rr() * 6;
+    rockGroup.add(isl);
+  }
+
+  // Sparks for bursts.
+  const sg = new THREE.BufferGeometry();
+  sg.setAttribute('position', new THREE.BufferAttribute(spPos, 3)); sg.setAttribute('color', new THREE.BufferAttribute(spCol, 3));
+  sparks = new THREE.Points(sg, new THREE.PointsMaterial({ size: 0.6, vertexColors: true, transparent: true, depthWrite: false, map: dotTex }));
+  sparks.frustumCulled = false; scene.add(sparks);
+
+  // Speed lines ride on the camera.
+  for (let i = 0; i < LINES; i++) lnSeed.push({ a: Math.random() * 6.28, r: 1.6 + Math.random() * 4, z: -Math.random() * 40 });
+  const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(lnPos, 3));
+  speedLines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: PALETTE.foreground, transparent: true, opacity: 0, depthWrite: false, fog: false }));
+  speedLines.frustumCulled = false; camera.add(speedLines);
+
+  if (dark) {
+    composer = new THREE.EffectComposer(renderer);
+    composer.addPass(new THREE.RenderPass(scene, camera));
+    composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.7, 0.5, 0.55));
+    composer.addPass(new THREE.OutputPass());
+  }
+
+  renderer.domElement.addEventListener('pointermove', e => { mouseOn = true; mouseDown = (e.buttons & 1) === 1; });
+  renderer.domElement.addEventListener('pointerdown', e => { if (e.button === 0) mouseDown = true; });
+  addEventListener('pointerup', e => { if (e.button === 0) mouseDown = false; });
+  addEventListener('blur', () => { mouseDown = false; });
+}
+
+function resized() {
+  if (composer) composer.setSize(innerWidth, innerHeight);
+}
+
+// ---- snakes ----
+function makeSnake(id, name) {
+  const c1 = id === 0 ? 7 : (id * 3) % 7, c2 = (c1 + 2 + (id % 3)) % 8;
+  return {
+    id, name, alive: true, mass: START_MASS, r: radiusOf(START_MASS), n: segsOf(START_MASS),
+    pos: new THREE.Vector3(), q: new THREE.Quaternion(), fwd: new THREE.Vector3(0, 0, -1),
+    px: new Float32Array(PATH_N), py: new Float32Array(PATH_N), pz: new Float32Array(PATH_N), ph: 0, pc: 0,
+    c1, c2, boost: false, dropT: 0, rollT: 0, rollCd: 0, rollDir: 1, kills: 0, peak: START_MASS,
+    yaw: 0, pitch: 0, want: new THREE.Vector3(0, 0, -1), think: random() * 0.1, aggr: 0.3 + random() * 0.7, mode: 'eat', boostWant: false,
+  };
+}
+function pathPush(s, x, y, z) { s.ph = (s.ph + 1) % PATH_N; s.px[s.ph] = x; s.py[s.ph] = y; s.pz[s.ph] = z; if (s.pc < PATH_N) s.pc++; }
+function placeSnake(s) {
+  for (let t = 0; t < 200; t++) {
+    _v.set(random() * 2 - 1, random() * 2 - 1, random() * 2 - 1);
+    if (_v.length() > 1) continue;
+    _v.multiplyScalar(R_START * 0.55);
+    if (rocks.some(k => k.p.distanceTo(_v) < k.r + 14)) continue;
+    if (snakes.some(o => o !== s && o.pos.lengthSq() && o.pos.distanceTo(_v) < 22)) continue;
+    break;
+  }
+  s.pos.copy(_v);
+  // Face roughly around the sphere, not out of it.
+  _v2.randomDirection(); _v2.x = random() * 2 - 1; _v2.y = (random() * 2 - 1) * 0.3; _v2.z = random() * 2 - 1;
+  _v3.copy(s.pos).normalize(); _v2.addScaledVector(_v3, -_v2.dot(_v3) - 0.2).normalize();
+  _m.lookAt(new THREE.Vector3(), _v2, AX_Y); s.q.setFromRotationMatrix(_m);
+  s.fwd.set(0, 0, -1).applyQuaternion(s.q);
+  s.ph = 0; s.pc = 0;
+  const back = s.n * Math.max(1, Math.round(s.r * 0.75 / PATH_D)) + 4;
+  for (let k = back; k >= 0; k--) pathPush(s, s.pos.x - s.fwd.x * k * PATH_D, s.pos.y - s.fwd.y * k * PATH_D, s.pos.z - s.fwd.z * k * PATH_D);
+  s.want.copy(s.fwd);
+}
+
+// ---- pellets ----
+function addPellet(x, y, z, v, col) {
+  for (let i = 0; i < PELLET_CAP; i++) {
+    const k = (addPellet.next + i) % PELLET_CAP;
+    if (!pA[k]) { pA[k] = 1; pX[k] = x; pY[k] = y; pZ[k] = z; pV[k] = v; pC[k] = col; addPellet.next = k + 1; if (v <= 1) pFieldCount++; return k; }
+  }
+  return -1;
+}
+addPellet.next = 0;
+function killPellet(k) { if (pA[k]) { pA[k] = 0; if (pV[k] <= 1) pFieldCount--; } }
+function spawnFieldPellet() {
+  for (let t = 0; t < 10; t++) {
+    _v.set(random() * 2 - 1, random() * 2 - 1, random() * 2 - 1);
+    if (_v.lengthSq() > 1) continue;
+    _v.multiplyScalar(R * 0.94);
+    if (rocks.some(k => k.p.distanceTo(_v) < k.r + 1)) continue;
+    addPellet(_v.x, _v.y, _v.z, 1, Math.floor(random() * 8));
+    return;
+  }
+}
+
+// ---- the round ----
+function reset() {
+  R = R_START; clock = MATCH_TIME; endTimer = -1; stepN = 0;
+  pA.fill(0); pFieldCount = 0; addPellet.next = 0;
+  const names = BOT_NAMES.slice();
+  for (let i = names.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [names[i], names[j]] = [names[j], names[i]]; }
+  snakes = [];
+  for (let i = 0; i < FIELD; i++) snakes.push(makeSnake(i, i ? names[i - 1] : 'You'));
+  for (const s of snakes) placeSnake(s);
+  player = snakes[0];
+  for (let i = 0; i < PELLETS_FIELD; i++) spawnFieldPellet();
+  for (let i = 0; i < SPARK_N; i++) spLife[i] = 0;
+  score = START_MASS;
+  camQ.copy(player.q); camP.copy(player.pos);
+  $('feed').textContent = '';
+  mouseOn = false;
+  for (let i = 0; i < FIELD; i++) {
+    const m = heads[i].userData.mat, s = snakes[i];
+    m.color.copy(palCols[s.c1]); m.emissive.copy(palCols[s.c1]);
+  }
+}
+
+function feed(text) { $('feed').textContent = text; feedT = 3.5; }
+
+function burst(x, y, z, col, n, speed = 9) {
+  for (let i = 0; i < n; i++) {
+    const k = spNext = (spNext + 1) % SPARK_N;
+    _v.randomDirection().multiplyScalar(speed * (0.3 + Math.random()));
+    spPos[k * 3] = x; spPos[k * 3 + 1] = y; spPos[k * 3 + 2] = z;
+    spVel[k * 3] = _v.x; spVel[k * 3 + 1] = _v.y; spVel[k * 3 + 2] = _v.z;
+    spCol[k * 3] = col.r; spCol[k * 3 + 1] = col.g; spCol[k * 3 + 2] = col.b;
+    spLife[k] = 0.6 + Math.random() * 0.6;
+  }
+}
+
+function kill(s, by, why) {
+  if (!s.alive) return;
+  s.alive = false;
+  const k = Math.max(1, Math.round(s.r * 0.75 / PATH_D));
+  const drops = Math.max(4, Math.ceil(s.n / 2)), each = Math.max(1.2, s.mass * 0.8 / drops);
+  for (let d = 0; d < drops; d++) {
+    const j = (s.ph - d * 2 * k + PATH_N * 4) % PATH_N;
+    if (d * 2 * k >= s.pc) break;
+    addPellet(s.px[j] + (random() - 0.5) * s.r * 2, s.py[j] + (random() - 0.5) * s.r * 2, s.pz[j] + (random() - 0.5) * s.r * 2, each, d % 2 ? s.c2 : s.c1);
+  }
+  burst(s.pos.x, s.pos.y, s.pos.z, palCols[s.c1], 120, 14);
+  heads[s.id].visible = false;
+  if (by) { by.kills++; }
+  const near = player.pos.distanceTo(s.pos);
+  if (s === player) { shake = 0.8; noise(0.8, 0.35, 500); sound(220, 0.6, 'sawtooth', 50, 0.12); }
+  else if (by === player) { shake = 0.35; noise(0.4, 0.25, 900); sound(523, 0.12, 'square', 784, 0.1); setTimeout(() => sound(784, 0.2, 'square', 1046, 0.1), 90); feed(`You took down ${s.name}`); }
+  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why === 'edge' ? `${s.name} flew off the edge` : why === 'rock' ? `${s.name} hit a rock` : `${by ? by.name : '?'} took down ${s.name}`); }
+  s.killer = by ? by.name : why;
+}
+
+// Is a ball at p of radius rad blocked by rocks, the edge or another body? (for bot probes)
+function blocked(p, rad, self) {
+  if (p.length() > R - rad - 2) return true;
+  for (const k of rocks) if (p.distanceTo(k.p) < k.r + rad + 1) return true;
+  return nearGrid(segGrid, p.x, p.y, p.z, i => {
+    if (segO[i] === self.id) return false;
+    const dx = segX[i] - p.x, dy = segY[i] - p.y, dz = segZ[i] - p.z, rr = segR[i] + rad + 0.6;
+    return dx * dx + dy * dy + dz * dz < rr * rr;
+  });
+}
+
+function botThink(s) {
+  const spd = s.boost ? BOOST : CRUISE;
+  s.boostWant = false;
+  // Danger first: probe ahead, and if blocked look for the clearest way around.
+  let danger = false;
+  for (const d of [2.5, 5, 8, 12, 16]) { _v.copy(s.pos).addScaledVector(s.fwd, d * spd / CRUISE); if (blocked(_v, s.r, s)) { danger = true; break; } }
+  if (!danger) for (const d of [4, 8]) { _v.copy(s.pos).addScaledVector(s.want, d); if (blocked(_v, s.r, s)) { danger = true; break; } }
+  if (danger) {
+    let bestScore = -1;
+    for (let t = 0; t < 14; t++) {
+      _v2.randomDirection().addScaledVector(s.fwd, 0.6).normalize();
+      if (t === 0) _v2.copy(s.pos).multiplyScalar(-1).normalize();
+      let clear = 0;
+      for (const d of [3, 6, 10, 15]) { _v.copy(s.pos).addScaledVector(_v2, d); if (blocked(_v, s.r + 0.5, s)) break; clear++; }
+      const sc = clear + _v2.dot(s.fwd) * 0.5;
+      if (sc > bestScore) { bestScore = sc; s.want.copy(_v2); }
+    }
+    s.mode = 'dodge';
+    return;
+  }
+  const edge = R - s.pos.length();
+  if (edge < 14 + s.r * 3) { s.want.copy(s.pos).multiplyScalar(-1).normalize().addScaledVector(s.fwd, 0.3).normalize(); s.mode = 'edge'; return; }
+
+  // Hunt: cut in front of a nearby smaller snake.
+  if (s.mass > 45 && clock < MATCH_TIME - 20 && random() < s.aggr * 0.6) {
+    let tgt = null, td = 28;
+    for (const o of snakes) {
+      if (o === s || !o.alive || o.mass > s.mass * 1.3) continue;
+      const d = o.pos.distanceTo(s.pos);
+      if (d < td) { td = d; tgt = o; }
+    }
+    if (tgt) {
+      _v.copy(tgt.pos).addScaledVector(tgt.fwd, 6 + s.r * 3).sub(s.pos).normalize();
+      s.want.copy(_v); s.mode = 'hunt';
+      s.boostWant = td < 14 && s.mass > 60 && random() < s.aggr * 0.4;
+      return;
+    }
+  }
+
+  // Food: value over distance, ahead counts more, death food most of all.
+  let best = -1, bk = -1;
+  for (let k = 0; k < PELLET_CAP; k++) {
+    if (!pA[k]) continue;
+    const dx = pX[k] - s.pos.x, dy = pY[k] - s.pos.y, dz = pZ[k] - s.pos.z, d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > 45 * 45) continue;
+    const d = Math.sqrt(d2) + 2, ahead = (dx * s.fwd.x + dy * s.fwd.y + dz * s.fwd.z) / d;
+    const sc = (pV[k] > 1 ? pV[k] * 3 : 1) * (1.6 + ahead) / d;
+    if (sc > best) { best = sc; bk = k; }
+  }
+  if (bk >= 0) {
+    s.want.set(pX[bk] - s.pos.x, pY[bk] - s.pos.y, pZ[bk] - s.pos.z).normalize();
+    s.mode = 'eat';
+    if (pV[bk] > 2 && s.mass > 26 && s.want.dot(s.fwd) > 0.8 && random() < 0.4 * s.aggr) s.boostWant = true;
+  } else {
+    _v.randomDirection().multiplyScalar(0.4); s.want.add(_v).normalize(); s.mode = 'wander';
+  }
+}
+
+function steerToward(s, dir) {
+  _qi.copy(s.q).invert();
+  _v.copy(dir).applyQuaternion(_qi);
+  const yaw = Math.atan2(-_v.x, -_v.z), pitch = Math.atan2(_v.y, Math.hypot(_v.x, _v.z));
+  s.yaw = THREE.MathUtils.clamp(yaw * 3, -1, 1);
+  s.pitch = THREE.MathUtils.clamp(pitch * 3, -1, 1);
+}
+
+function update(dt) {
+  stepN++;
+  clock = Math.max(0, clock - dt);
+  R = R_END + (R_START - R_END) * (clock / MATCH_TIME);
+
+  // Player input: keys, then the mouse as a virtual stick, then the gamepad.
+  let yaw = (isHeld('left') ? 1 : 0) - (isHeld('right') ? 1 : 0), pitch = (isHeld('up') ? 1 : 0) - (isHeld('down') ? 1 : 0);
+  if (yaw || pitch) mouseOn = false;
+  if (mouseOn && !yaw && !pitch) {
+    const dz = v => Math.abs(v) < 0.04 ? 0 : THREE.MathUtils.clamp((v - Math.sign(v) * 0.04) / 0.4, -1, 1);
+    yaw = -dz(pointer.x); pitch = dz(pointer.y);
+  }
+  if (Math.abs(padX) > 0.15 || Math.abs(padY) > 0.15) { yaw = -padX; pitch = -padY; }
+  if (player.alive) {
+    player.yaw = yaw; player.pitch = pitch;
+    player.boost = (isHeld('action') || (mouseDown && mouseOn)) && player.mass > 12;
+    if (wasPressed('roll') && player.rollCd <= 0) { player.rollT = 0.45; player.rollCd = 1.4; player.rollDir = yaw > 0 ? -1 : 1; sound(300, 0.25, 'triangle', 900, 0.06); }
+  }
+  if (wasPressed('view')) { camMode = camMode === 'first' ? 'chase' : 'first'; saved.set('cam', camMode); }
+
+  // Bots think a few times a second and steer every step.
+  for (const s of snakes) {
+    if (!s.alive || s === player) continue;
+    s.think -= dt;
+    if (s.think <= 0) { s.think = 0.1 + random() * 0.05; botThink(s); }
+    steerToward(s, s.want);
+    s.boost = s.boostWant && s.mass > 14;
+  }
+
+  // Move.
+  for (const s of snakes) {
+    if (!s.alive) continue;
+    const turn = TURN * (1 - Math.min(0.35, (s.r - 0.5) * 0.14));
+    _q.setFromAxisAngle(AX_Y, s.yaw * turn * dt); s.q.multiply(_q);
+    _q.setFromAxisAngle(AX_X, s.pitch * turn * dt); s.q.multiply(_q);
+    // Keep wings level, gently, so up stays up.
+    _v.set(1, 0, 0).applyQuaternion(s.q);
+    _q.setFromAxisAngle(AX_Z, -_v.y * 1.8 * dt); s.q.multiply(_q);
+    s.q.normalize();
+    s.fwd.set(0, 0, -1).applyQuaternion(s.q);
+    const spd = s.boost ? BOOST : CRUISE;
+    s.pos.addScaledVector(s.fwd, spd * dt);
+    if (s.rollT > 0) { s.rollT -= dt; _v.set(1, 0, 0).applyQuaternion(s.q); s.pos.addScaledVector(_v, s.rollDir * 16 * dt); }
+    s.rollCd -= dt;
+    if (s.boost) {
+      s.dropT -= dt;
+      if (s.dropT <= 0) {
+        s.dropT = 0.22; s.mass -= 1;
+        const j = (s.ph - s.n * Math.max(1, Math.round(s.r * 0.75 / PATH_D)) + PATH_N * 4) % PATH_N;
+        addPellet(s.px[j], s.py[j], s.pz[j], 1, s.c1);
+      }
+    }
+    const lx = s.px[s.ph], ly = s.py[s.ph], lz = s.pz[s.ph];
+    const dd = Math.hypot(s.pos.x - lx, s.pos.y - ly, s.pos.z - lz);
+    if (dd >= PATH_D) {
+      const steps = Math.floor(dd / PATH_D);
+      for (let i = 1; i <= steps; i++) { const t = i * PATH_D / dd; pathPush(s, lx + (s.pos.x - lx) * t, ly + (s.pos.y - ly) * t, lz + (s.pos.z - lz) * t); }
+    }
+    s.r = radiusOf(s.mass); s.n = segsOf(s.mass); s.peak = Math.max(s.peak, s.mass);
+  }
+
+  // Bodies into the hash.
+  segN = 0;
+  for (const s of snakes) {
+    if (!s.alive) continue;
+    const k = Math.max(1, Math.round(s.r * 0.75 / PATH_D));
+    for (let i = 1; i <= s.n && i * k < s.pc; i++) {
+      const j = (s.ph - i * k + PATH_N * 4) % PATH_N;
+      segX[segN] = s.px[j]; segY[segN] = s.py[j]; segZ[segN] = s.pz[j]; segR[segN] = s.r; segO[segN] = s.id; segN++;
+    }
+  }
+  buildGrid(segGrid, segN, segX, segY, segZ, () => true);
+
+  // Crashes.
+  for (const s of snakes) {
+    if (!s.alive) continue;
+    if (s.pos.length() > R - s.r * 0.5) { kill(s, null, 'edge'); continue; }
+    let rockHit = false;
+    for (const k of rocks) if (s.pos.distanceTo(k.p) < k.r * 0.85 + s.r * 0.7) rockHit = true;
+    if (rockHit) { kill(s, null, 'rock'); continue; }
+    let hitBy = -1;
+    nearGrid(segGrid, s.pos.x, s.pos.y, s.pos.z, i => {
+      if (segO[i] === s.id) return false;
+      const dx = segX[i] - s.pos.x, dy = segY[i] - s.pos.y, dz = segZ[i] - s.pos.z, rr = segR[i] + s.r * 0.65;
+      if (dx * dx + dy * dy + dz * dz < rr * rr) { hitBy = segO[i]; return true; }
+      return false;
+    });
+    if (hitBy >= 0) kill(s, snakes[hitBy], 'body');
+  }
+
+  // Eating, with a little suction.
+  if (stepN % 4 === 1) buildGrid(pelGrid, PELLET_CAP, pX, pY, pZ, i => pA[i] === 1);
+  for (const s of snakes) {
+    if (!s.alive) continue;
+    const reach = s.r + 0.9, suck = s.r + 4;
+    nearGrid(pelGrid, s.pos.x, s.pos.y, s.pos.z, k => {
+      if (!pA[k]) return false;
+      const dx = s.pos.x - pX[k], dy = s.pos.y - pY[k], dz = s.pos.z - pZ[k], d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < reach * reach) {
+        s.mass += pV[k];
+        if (s === player) {
+          eatTone = eatT > 0 ? Math.min(eatTone + 1, 14) : 0; eatT = 0.5;
+          sound(520 * Math.pow(2, eatTone / 12), 0.05, 'triangle', 700 * Math.pow(2, eatTone / 12), pV[k] > 1 ? 0.07 : 0.035);
+        }
+        killPellet(k);
+      } else if (d2 < suck * suck) {
+        const d = Math.sqrt(d2), m = Math.min(1, 22 * dt / d);
+        pX[k] += dx * m; pY[k] += dy * m; pZ[k] += dz * m;
+      }
+      return false;
+    });
+  }
+  eatT -= dt;
+
+  // Keep the sky stocked, and let the closing edge swallow what it passes.
+  if (stepN % 6 === 0) {
+    for (let k = 0; k < PELLET_CAP; k++) if (pA[k] && pX[k] * pX[k] + pY[k] * pY[k] + pZ[k] * pZ[k] > R * R) killPellet(k);
+    for (let i = 0; i < 12 && pFieldCount < PELLETS_FIELD; i++) spawnFieldPellet();
+  }
+
+  score = player.alive ? player.mass : score;
+
+  // The end.
+  const alive = snakes.filter(s => s.alive);
+  if (!player.alive) {
+    const place = alive.length + 1;
+    return endRound(false, { title: 'SHOT DOWN', detail: `${player.killer === 'edge' ? 'You flew off the edge of the sky' : player.killer === 'rock' ? 'You hit a rock' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
+  }
+  if (alive.length === 1) { score = player.mass; return endRound(true, { title: 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
+  if (clock <= 0) {
+    const rank = alive.sort((a, b) => b.mass - a.mass).indexOf(player) + 1;
+    return endRound(rank === 1, { title: rank === 1 ? 'SKY KING' : 'THE SKY CLOSED', detail: `Longest of ${alive.length} left: ${rank === 1 ? 'you' : alive[0].name} · you placed ${rank}${ord(rank)} at length ${Math.floor(player.mass)}` });
+  }
+}
+const ord = n => (n % 100 >= 11 && n % 100 <= 13) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th';
+
+// ---- drawing ----
+const _pads = new Set();
+function pollPad() {
+  const pad = [...(navigator.getGamepads?.() ?? [])].find(p => p);
+  padX = pad ? pad.axes[0] ?? 0 : 0; padY = pad ? pad.axes[1] ?? 0 : 0;
+  const map = [[0, 'Space'], [9, 'Escape'], [4, 'ShiftLeft'], [5, 'ShiftLeft'], [3, 'KeyC'], [7, 'Space']];
+  for (const [b, code] of map) {
+    const down = !!pad?.buttons[b]?.pressed, key = b + code;
+    if (down && !_pads.has(key)) { _pads.add(key); dispatchEvent(new KeyboardEvent('keydown', { code, key: code })); }
+    else if (!down && _pads.has(key)) { _pads.delete(key); dispatchEvent(new KeyboardEvent('keyup', { code, key: code })); }
+  }
+}
+
+let boardT = 0, tNow = 0;
+function draw(dt) {
+  pollPad();
+  tNow += dt;
+  const live = state === 'playing' || state === 'over' || state === 'won';
+  document.body.classList.toggle('playing', state === 'playing');
+  for (const id of ['hud', 'radar', 'reticle']) $(id).classList.toggle('hide', state === 'title');
+
+  // Bodies.
+  let n = 0;
+  for (const s of snakes) {
+    if (!s.alive) continue;
+    const k = Math.max(1, Math.round(s.r * 0.75 / PATH_D));
+    const skip = s === player && camMode === 'first' ? 3 : 0;
+    const pulse = s.boost ? 0.35 : 0;
+    for (let i = 1 + skip; i <= s.n && i * k < s.pc; i++) {
+      const j = (s.ph - i * k + PATH_N * 4) % PATH_N;
+      const taper = i > s.n - 8 ? 0.45 + 0.55 * (s.n - i) / 8 : 1;
+      _s.setScalar(s.r * taper);
+      _m.makeScale(_s.x, _s.y, _s.z).setPosition(s.px[j], s.py[j], s.pz[j]);
+      bodyMesh.setMatrixAt(n, _m);
+      _c.copy(palCols[Math.floor(i / 3) % 2 ? s.c2 : s.c1]);
+      const glow = pulse * Math.max(0, Math.sin(tNow * 18 - i * 0.5));
+      if (glow) _c.lerp(_v3.set(1, 1, 1), glow * 0.5);
+      bodyMesh.setColorAt(n, _c);
+      n++;
+    }
+    const h = heads[s.id];
+    h.visible = !(s === player && camMode === 'first');
+    h.position.copy(s.pos); h.quaternion.copy(s.q);
+    if (s.rollT > 0) { _q.setFromAxisAngle(AX_Z, (1 - s.rollT / 0.45) * Math.PI * 2 * -s.rollDir); h.quaternion.multiply(_q); }
+    h.scale.setScalar(s.r * 1.15);
+  }
+  bodyMesh.count = n;
+  bodyMesh.instanceMatrix.needsUpdate = true;
+  if (bodyMesh.instanceColor) bodyMesh.instanceColor.needsUpdate = true;
+
+  // Pellets twinkle.
+  for (let k = 0; k < PELLET_CAP; k++) {
+    const sz = pA[k] ? (pV[k] > 1 ? 0.35 + Math.sqrt(pV[k]) * 0.16 : 0.3) * (1 + 0.2 * Math.sin(tNow * 4 + k)) : 0;
+    _m.makeRotationY(tNow + k).scale(_s.setScalar(sz)).setPosition(pX[k], pY[k], pZ[k]);
+    pelletMesh.setMatrixAt(k, _m);
+    if (pA[k]) pelletMesh.setColorAt(k, palCols[pC[k]]);
+  }
+  pelletMesh.instanceMatrix.needsUpdate = true;
+  if (pelletMesh.instanceColor) pelletMesh.instanceColor.needsUpdate = true;
+
+  // Sparks.
+  const pp = state === 'paused' ? 0 : dt;
+  for (let i = 0; i < SPARK_N; i++) {
+    if (spLife[i] <= 0) { spPos[i * 3 + 1] = 1e5; continue; }
+    spLife[i] -= pp;
+    for (let a = 0; a < 3; a++) { spPos[i * 3 + a] += spVel[i * 3 + a] * pp; spVel[i * 3 + a] *= 1 - 1.5 * pp; }
+  }
+  sparks.geometry.attributes.position.needsUpdate = true;
+  sparks.geometry.attributes.color.needsUpdate = true;
+
+  // The edge of the sky glows brighter as you near it.
+  skyShell.scale.setScalar(R ?? R_START);
+  const edge = player ? R - player.pos.length() : 99;
+  skyShell.material.opacity = THREE.MathUtils.damp(skyShell.material.opacity, 0.1 + Math.max(0, 1 - edge / 30) * 0.55, 6, dt);
+  $('warn').style.display = state === 'playing' && edge < 18 ? 'block' : 'none';
+  rockGroup.children.forEach((r, i) => { r.rotation.y += dt * 0.05 * (i % 2 ? 1 : -1); });
+
+  // Camera: first person from the snake's eyes, or chasing behind.
+  const p = player;
+  if (p) {
+    camQ.slerp(p.q, 1 - Math.exp(-(camMode === 'first' ? 14 : 6) * dt));
+    rollVis = p.rollT > 0 ? (1 - p.rollT / 0.45) * Math.PI * 2 * -p.rollDir : 0;
+    camera.quaternion.copy(camQ);
+    // Lean into turns.
+    _q.setFromAxisAngle(AX_Z, p.yaw * 0.25 + rollVis); camera.quaternion.multiply(_q);
+    if (camMode === 'first') {
+      _v.set(0, p.r * 0.45, -p.r * 0.2).applyQuaternion(camQ);
+      camP.copy(p.pos).add(_v);
+    } else {
+      _v.set(0, 2.5 + p.r * 2.2, 7 + p.r * 5).applyQuaternion(camQ);
+      camP.lerp(_v2.copy(p.pos).add(_v), 1 - Math.exp(-10 * dt));
+      _v.set(0, 1 + p.r, 0).applyQuaternion(camQ);
+    }
+    camera.position.copy(camP);
+    for (const k of rocks) { const d = camera.position.distanceTo(k.p), min = k.r * 1.05 + 0.5; if (d < min) camera.position.sub(k.p).multiplyScalar(min / Math.max(d, 0.01)).add(k.p); }
+    if (!p.alive) camera.position.addScaledVector(_v.set(0, 0, 1).applyQuaternion(camQ), 6);
+    const fov = (camMode === 'first' ? 78 : 66) + (p.boost && p.alive ? 16 : 0);
+    fovNow = THREE.MathUtils.damp(fovNow, fov, 6, dt);
+    if (Math.abs(camera.fov - fovNow) > 0.01) { camera.fov = fovNow; camera.updateProjectionMatrix(); }
+  }
+
+  // Speed lines.
+  lineAlpha = THREE.MathUtils.damp(lineAlpha, p?.boost && p.alive && state === 'playing' ? 0.55 : 0, 8, dt);
+  speedLines.material.opacity = lineAlpha;
+  const sp = (p?.boost ? BOOST : CRUISE) * (state === 'playing' ? 1 : 0);
+  for (let i = 0; i < LINES; i++) {
+    const L = lnSeed[i];
+    L.z += sp * 2.2 * dt;
+    if (L.z > 0) { L.z = -40; L.a = Math.random() * 6.28; L.r = 1.6 + Math.random() * 4; }
+    const x = Math.cos(L.a) * L.r, y = Math.sin(L.a) * L.r, len = 0.5 + lineAlpha * 6;
+    lnPos.set([x, y, L.z, x, y, L.z - len], i * 6);
+  }
+  speedLines.geometry.attributes.position.needsUpdate = true;
+
+  // Mouse aim ring.
+  const aim = $('aim');
+  aim.style.opacity = state === 'playing' && mouseOn ? 0.8 : 0;
+  aim.style.left = `${(pointer.x + 1) / 2 * innerWidth}px`; aim.style.top = `${(1 - pointer.y) / 2 * innerHeight}px`;
+
+  feedT -= dt;
+  if (feedT <= 0) $('feed').textContent = '';
+  if (!live || !p) return;
+  $('clock').textContent = `${Math.floor(clock / 60)}:${String(Math.floor(clock % 60)).padStart(2, '0')}`;
+  boardT -= dt;
+  if (boardT <= 0) {
+    boardT = 0.25;
+    const alive = snakes.filter(s => s.alive);
+    $('alive').textContent = alive.length;
+    const top = alive.sort((a, b) => b.mass - a.mass);
+    const rows = top.slice(0, 5).map((s, i) => `<div class="${s === p ? 'me' : ''}">${i + 1}. ${s.name} <span>${Math.floor(s.mass)}</span></div>`);
+    if (p.alive && top.indexOf(p) >= 5) rows.push(`<div class="me">${top.indexOf(p) + 1}. You <span>${Math.floor(p.mass)}</span></div>`);
+    $('board').innerHTML = `<div class="dim">LONGEST</div>${rows.join('')}`;
+  }
+  drawRadar(p);
+}
+
+function drawRadar(p) {
+  const cv = $('radar'), g = cv.getContext('2d'), W = cv.width, C = W / 2, RANGE = 70;
+  g.clearRect(0, 0, W, W);
+  g.fillStyle = PALETTE.background + 'cc'; g.beginPath(); g.arc(C, C, C - 4, 0, 7); g.fill();
+  g.strokeStyle = PALETTE.muted; g.lineWidth = 2;
+  for (const f of [0.33, 0.66, 1]) { g.beginPath(); g.arc(C, C, (C - 6) * f, 0, 7); g.stroke(); }
+  g.beginPath(); g.moveTo(C, 8); g.lineTo(C, W - 8); g.moveTo(8, C); g.lineTo(W - 8, C); g.stroke();
+  _qi.copy(p.q).invert();
+  // The edge of the sky, where it cuts the radar's reach.
+  const edge = R - p.pos.length();
+  if (edge < RANGE) { _v.copy(p.pos).normalize().applyQuaternion(_qi); const a = Math.atan2(_v.x, -_v.z); g.strokeStyle = PALETTE.red; g.lineWidth = 6; g.beginPath(); g.arc(C, C, (C - 6) * Math.max(0.1, edge / RANGE), a - Math.PI / 2 - 0.7, a - Math.PI / 2 + 0.7); g.stroke(); }
+  for (const s of snakes) {
+    if (!s.alive || s === p) continue;
+    _v.copy(s.pos).sub(p.pos).applyQuaternion(_qi);
+    const d = _v.length(); if (d > RANGE * 1.4) continue;
+    const f = Math.min(1, d / RANGE), a = Math.atan2(_v.x, -_v.z), rr = f * (C - 10);
+    const x = C + Math.sin(a) * rr, y = C - Math.cos(a) * rr, sz = 6 + s.r * 4, up = _v.y > 2, down = _v.y < -2;
+    g.fillStyle = PALETTE[COLS[s.c1]]; g.globalAlpha = d > RANGE ? 0.45 : 1;
+    g.beginPath();
+    if (up) { g.moveTo(x, y - sz); g.lineTo(x + sz, y + sz * 0.8); g.lineTo(x - sz, y + sz * 0.8); }
+    else if (down) { g.moveTo(x, y + sz); g.lineTo(x + sz, y - sz * 0.8); g.lineTo(x - sz, y - sz * 0.8); }
+    else g.arc(x, y, sz * 0.8, 0, 7);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+  g.fillStyle = PALETTE.accent; g.beginPath(); g.moveTo(C, C - 12); g.lineTo(C + 8, C + 8); g.lineTo(C - 8, C + 8); g.fill();
+}
+
+// =============================================================================
+// THE FRAME, PART TWO: screens, rounds and the loop. Keep it.
+// =============================================================================
+$('best').textContent = best === null ? '—' : formatScore(best);
+
+function show(next) {
+  state = next;
+  for (const id of ['title', 'paused', 'over', 'help']) $(id).classList.toggle('show', id === next || (id === 'over' && next === 'won'));
+}
+
+function startRound() {
+  reset();
+  _stepPressed.clear();               // the key that started the round is not its first move
+  _stepClicks.clear();
+  show('playing');
+  sound(440, 0.12, 'square', 880);
+}
+
+function endRound(won, { title, detail } = {}) {
+  if (state !== 'playing') return;
+  // A first round that scored nothing sets no best worth cheering.
+  const isBest = BEST_IS === 'lower' ? won && (best === null || score < best) : score > (best ?? 0);
+  if (isBest) { best = score; saved.set('best', best); $('best').textContent = formatScore(best); }
+  $('over-title').textContent = title ?? (won ? 'YOU WIN' : 'GAME OVER');
+  $('over-detail').textContent = detail ?? `Score ${formatScore(score)}`;
+  $('over-best').textContent = isBest ? 'New best!' : '';
+  show(won ? 'won' : 'over');
+}
+
+for (const line of document.querySelectorAll('.leave')) line.hidden = history.length <= 1;
+
+// The loop: keys → fixed-step simulation → draw → render. Game rules never run in draw.
+const STEP = 1 / 120, _clock = new THREE.Clock();
+let _accumulator = 0;
+
+function frame() {
+  const dt = Math.min(_clock.getDelta(), 0.1);       // a hidden window must not leap ahead
+
+  if (wasPressed('mute')) { _muted = !_muted; saved.set('muted', _muted); }
+  if (state === 'help') {
+    if (_pressed.size) show(_helpFrom);
+  } else if (wasPressed('help') && state !== 'playing') {
+    _helpFrom = state;
+    show('help');
+  } else if ((state === 'title' || state === 'over' || state === 'won') && wasPressed('pause') && history.length > 1) {
+    history.back();                                      // back to Game Vibes, which opened the game
+  } else if (state === 'title' || state === 'over' || state === 'won') {
+    const kept = typeof screenInput === 'function' && [..._pressed].some(code => screenInput(code));
+    if (!kept && (wasPressed('action') || wasClicked(0))) startRound();
+  } else if (state === 'paused') {
+    if (wasPressed('pause')) show('playing');
+    else if (wasPressed('leave') && history.length > 1) history.back();   // back to Game Vibes, mid-round
+  } else if (wasPressed('pause')) {
+    show('paused');
+  } else {
+    _accumulator += dt;
+    for (let steps = 0; _accumulator >= STEP && steps < 12 && state === 'playing'; steps++) {
+      _inStep = true;
+      update(STEP);
+      _inStep = false;
+      _stepPressed.clear();
+      _stepClicks.clear();
+      _accumulator -= STEP;
+    }
+  }
+  if (state !== 'playing') { _accumulator = 0; _stepPressed.clear(); _stepClicks.clear(); }
+  _pressed.clear();
+  _clicks.clear();
+
+  if (typeof draw === 'function') draw(dt, _accumulator / STEP);
+  $('score').textContent = formatScore(score);
+  shake = Math.max(0, shake - dt);
+  const shakeX = (Math.random() - 0.5) * shake, shakeY = (Math.random() - 0.5) * shake;
+  camera.position.x += shakeX;
+  camera.position.y += shakeY;
+  if (composer) composer.render(); else renderer.render(scene, camera);
+  camera.position.x -= shakeX;
+  camera.position.y -= shakeY;
+}
+
+build();
+if (typeof resized === 'function') resized();
+reset();
+renderer.setAnimationLoop(frame);
+</script>
+</body>
+</html>
