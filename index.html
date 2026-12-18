@@ -433,6 +433,10 @@ let world = saved.get('world', 'sun') === 'ocean' ? 'ocean' : 'sun';
 const BUB_N = 1400, bPos = new Float32Array(BUB_N * 3), bVel = new Float32Array(BUB_N * 3), bSize = new Float32Array(BUB_N), bAlpha = new Float32Array(BUB_N), bLife = new Float32Array(BUB_N);
 let bNext = 0, bubbles, fish;
 const SCHOOLS = 8, PER_SCHOOL = 16, schools = [], _fp = new THREE.Vector3(), _fd = new THREE.Vector3();
+// Deaths: a dead snake's body unravels head to tail; in Growth, a third of it streams as motes into the killer.
+const corpses = [], MOTE_N = 700, mPos = new Float32Array(MOTE_N * 3), mCol = new Float32Array(MOTE_N * 3), mAlpha = new Float32Array(MOTE_N), moteObj = [];
+let moteMesh, moteNext = 0;
+const rings = [];
 const SPARK_N = 1600, spPos = new Float32Array(SPARK_N * 3), spVel = new Float32Array(SPARK_N * 3), spCol = new Float32Array(SPARK_N * 3), spLife = new Float32Array(SPARK_N);
 let spNext = 0;
 const LINES = 70, lnPos = new Float32Array(LINES * 6), lnSeed = [];
@@ -727,6 +731,32 @@ function build() {
     scene.add(fluke); flukes.push(fluke);
   }
 
+  // Motes: the stolen length streaming to a killer, glowing dots in the victim's colours.
+  {
+    for (let i = 0; i < MOTE_N; i++) { moteObj.push({ on: false, vx: 0, vy: 0, vz: 0, to: null, life: 0 }); mPos[i * 3 + 1] = 1e5; }
+    const mg = new THREE.BufferGeometry();
+    mg.setAttribute('position', new THREE.BufferAttribute(mPos, 3)); mg.setAttribute('color', new THREE.BufferAttribute(mCol, 3)); mg.setAttribute('aAlpha', new THREE.BufferAttribute(mAlpha, 1));
+    moteMesh = new THREE.Points(mg, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, vertexColors: true,
+      uniforms: { uScale: plasmaScale },
+      vertexShader: `attribute float aAlpha; uniform float uScale; varying float vA; varying vec3 vC;
+        void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); float d = max(-mv.z, 0.1); gl_Position = projectionMatrix * mv;
+          gl_PointSize = min(uScale * 0.7 / d, 60.0); vA = aAlpha; vC = color; }`,
+      fragmentShader: `varying float vA; varying vec3 vC;
+        void main() { float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard;
+          float a = pow(1.0 - r, 2.0) + smoothstep(0.35, 0.0, r);
+          gl_FragColor = vec4((vC + vec3(0.35)) * a * vA, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    }));
+    moteMesh.frustumCulled = false; scene.add(moteMesh);
+    // Shockwave rings where a snake went down, always facing the camera.
+    for (let i = 0; i < 5; i++) {
+      const m = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 48), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide }));
+      m.visible = false; m.userData.t = 1; scene.add(m); rings.push(m);
+    }
+  }
+
   // Bubbles for the Ocean: rings, sized and faded per bubble.
   {
     const bg = new THREE.BufferGeometry();
@@ -933,6 +963,9 @@ function reset() {
   player = snakes[0];
   if (mode === 'feast') for (let i = 0; i < PELLETS_FIELD; i++) spawnFieldPellet();
   for (let i = 0; i < SPARK_N; i++) spLife[i] = 0;
+  corpses.length = 0;
+  for (let i = 0; i < MOTE_N; i++) { moteObj[i].on = false; mAlpha[i] = 0; mPos[i * 3 + 1] = 1e5; }
+  for (const m of rings) m.visible = false;
   score = START_MASS;
   camQ.copy(player.q); camP.copy(player.pos);
   $('feed').textContent = '';
@@ -1030,14 +1063,99 @@ function kill(s, by, why) {
     if (d * 2 * k >= s.pc) break;
     addPellet(s.px[j] + (random() - 0.5) * s.r * 2, s.py[j] + (random() - 0.5) * s.r * 2, s.pz[j] + (random() - 0.5) * s.r * 2, each, d % 2 ? s.c2 : s.c1);
   }
-  burst(s.pos.x, s.pos.y, s.pos.z, palCols[s.c1], 120, 14);
-  heads[s.id].visible = false;
+  burst(s.pos.x, s.pos.y, s.pos.z, palCols[s.c1], 40, 12);
+  // The body is handed to a corpse that unravels it over the next moment (see drawCorpses).
+  const segs = [];
+  for (let i = 1; i <= s.n && i * k < s.pc; i++) { const j = (s.ph - i * k + PATH_N * 4) % PATH_N; segs.push(s.px[j], s.py[j], s.pz[j]); }
+  const nSeg = segs.length / 3;
+  corpses.push({ s, t: 0, n: nSeg, segs, popped: 0, dur: 0.35 + Math.min(0.75, nSeg * 0.006), r: s.r, to: mode === 'growth' && by?.alive ? by : null,
+    fwd: s.fwd.clone(), spin: new THREE.Vector3().randomDirection(), hp: s.ipos.clone(), hq: s.iq.clone() });
+  shockwave(s.pos, s.r);
   if (by) { by.kills++; if (mode === 'growth' && by.alive) by.bank += s.mass / 3; }   // grown in over the next few seconds, not all at once
   const near = player.pos.distanceTo(s.pos);
   if (s === player) { shake = 0.8; noise(0.8, 0.35, 500); sound(220, 0.6, 'sawtooth', 50, 0.12); }
   else if (by === player) { shake = 0.35; noise(0.4, 0.25, 900); sound(523, 0.12, 'square', 784, 0.1); setTimeout(() => sound(784, 0.2, 'square', 1046, 0.1), 90); feed(`You took down ${s.name}`); }
   else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why === 'edge' ? `${s.name} flew off the edge` : `${by ? by.name : '?'} took down ${s.name}`); }
   s.killer = by ? by.name : why;
+}
+
+function shockwave(p, r) {
+  const m = rings.reduce((a, b) => (b.userData.t > a.userData.t ? b : a));
+  m.position.copy(p); m.userData.t = 0; m.userData.max = 3 + r * 7; m.visible = true;
+  m.material.color.copy(world === 'ocean' ? _c.setRGB(0.7, 0.95, 1) : _c.setRGB(1, 0.8, 0.45));
+}
+function mote(x, y, z, col, to) {
+  const i = moteNext = (moteNext + 1) % MOTE_N, o = moteObj[i];
+  mPos[i * 3] = x; mPos[i * 3 + 1] = y; mPos[i * 3 + 2] = z; mCol[i * 3] = col.r; mCol[i * 3 + 1] = col.g; mCol[i * 3 + 2] = col.b;
+  _v.randomDirection().multiplyScalar(5 + Math.random() * 4);
+  o.on = true; o.vx = _v.x; o.vy = _v.y; o.vz = _v.z; o.to = to; o.life = 3.5; mAlpha[i] = 1;
+}
+// Corpses: segments pop from head to tail, flashing just before; each pop throws embers (Sun) or
+// bubbles (Ocean), every third feeds a mote to the killer in Growth, and the head tumbles away.
+function drawCorpses(dt, n) {
+  const ocean = world === 'ocean';
+  for (let c = corpses.length - 1; c >= 0; c--) {
+    const co = corpses[c], s = co.s;
+    co.t += dt;
+    const near = player ? player.pos.distanceTo(s.pos) : 99;
+    while (co.popped < co.n && co.t >= co.popped / co.n * co.dur) {
+      const i = co.popped++, x = co.segs[i * 3], y = co.segs[i * 3 + 1], z = co.segs[i * 3 + 2], col = palCols[Math.floor((i + 1) / 3) % 2 ? s.c2 : s.c1];
+      if (ocean) { bubble(x, y, z, co.r * 0.7, 0.3 + co.r * 0.15, 2); bubble(x, y, z, co.r * 0.7, 0.25 + co.r * 0.1, 2); }
+      else burst(x, y, z, col, 3, 5);
+      if (co.to && i % 3 === 0) mote(x, y, z, col, co.to);
+      if (near < 45 && i % 3 === 0) sound(ocean ? 500 + Math.random() * 400 : 900 + Math.random() * 700, 0.05, ocean ? 'sine' : 'triangle', ocean ? 1100 : 300, 0.03 * (1 - near / 45));
+    }
+    for (let i = co.popped; i < co.n && n < SEG_CAP; i++) {
+      const flash = 1 - THREE.MathUtils.clamp((i / co.n * co.dur - co.t) / 0.12, 0, 1);
+      _m.makeScale(1, 1, 1).scale(_s.setScalar(co.r * (1 + 0.3 * flash))).setPosition(co.segs[i * 3], co.segs[i * 3 + 1], co.segs[i * 3 + 2]);
+      bodyMesh.setMatrixAt(n, _m);
+      _c.copy(palCols[Math.floor((i + 1) / 3) % 2 ? s.c2 : s.c1]).lerp(WHITE, flash * 0.7).multiplyScalar(1 + flash * 1.5);
+      bodyMesh.setColorAt(n, _c);
+      n++;
+    }
+    // The head drifts on along its last heading, tumbling and shrinking away.
+    const h = heads[s.id], k = Math.max(0, 1 - co.t / 0.9);
+    h.visible = k > 0;
+    if (k > 0) {
+      co.hp.addScaledVector(co.fwd, 6 * k * dt);
+      _q.setFromAxisAngle(co.spin, 5 * dt); co.hq.premultiply(_q);
+      h.position.copy(co.hp); h.quaternion.copy(co.hq); h.scale.setScalar(co.r * 1.15 * k);
+    }
+    if (co.popped >= co.n && k <= 0) corpses.splice(c, 1);
+  }
+  return n;
+}
+function drawMotes(dt) {
+  for (let i = 0; i < MOTE_N; i++) {
+    const o = moteObj[i];
+    if (!o.on) continue;
+    o.life -= dt;
+    const t = o.to, x = mPos[i * 3], y = mPos[i * 3 + 1], z = mPos[i * 3 + 2];
+    if (!t.alive || o.life <= 0) { mAlpha[i] -= dt * 3; if (mAlpha[i] <= 0) { o.on = false; mAlpha[i] = 0; mPos[i * 3 + 1] = 1e5; } }
+    else {
+      const dx = t.ipos.x - x, dy = t.ipos.y - y, dz = t.ipos.z - z, d = Math.hypot(dx, dy, dz) + 1e-3;
+      if (d < t.r + 0.6) {
+        o.on = false; mAlpha[i] = 0; mPos[i * 3 + 1] = 1e5; t.gulp = 0.25;
+        if (t === player && (drawMotes.blip = (drawMotes.blip ?? 0) + 1) % 2) sound(600 + (drawMotes.blip % 12) * 60, 0.05, 'sine', 1200, 0.035);
+        continue;
+      }
+      const pull = 70 * dt / d, keep = 1 - 2.5 * dt;
+      o.vx = o.vx * keep + dx * pull; o.vy = o.vy * keep + dy * pull; o.vz = o.vz * keep + dz * pull;
+    }
+    mPos[i * 3] += o.vx * dt; mPos[i * 3 + 1] += o.vy * dt; mPos[i * 3 + 2] += o.vz * dt;
+  }
+  moteMesh.geometry.attributes.position.needsUpdate = true;
+  moteMesh.geometry.attributes.color.needsUpdate = true;
+  moteMesh.geometry.attributes.aAlpha.needsUpdate = true;
+  for (const m of rings) {
+    if (!m.visible) continue;
+    m.userData.t += dt / 0.6;
+    if (m.userData.t >= 1) { m.visible = false; continue; }
+    const t = m.userData.t;
+    m.scale.setScalar(1 + (m.userData.max - 1) * (1 - (1 - t) ** 3));
+    m.material.opacity = (1 - t) * 0.9;
+    m.quaternion.copy(camera.quaternion);
+  }
 }
 
 // Is a ball at p of radius rad blocked by the edge or another body? (for bot probes)
@@ -1442,7 +1560,8 @@ function draw(dt, alpha = 1) {
     h.visible = !(s === player && camMode === 'first');
     h.position.copy(s.ipos); h.quaternion.copy(s.iq);
     if (s.rollT > 0) { _q.setFromAxisAngle(AX_Z, (1 - s.rollT / 0.45) * Math.PI * 2 * -s.rollDir); h.quaternion.multiply(_q); }
-    h.scale.setScalar(s.r * 1.15);
+    s.gulp = Math.max(0, (s.gulp ?? 0) - dt * 1.5);
+    h.scale.setScalar(s.r * 1.15 * (1 + s.gulp));
     // Wings beat steadily, quicker and wider on a boost; each snake keeps its own rhythm.
     s.flapPh = (s.flapPh ?? s.id * 1.7) + dt * (s.boost ? 13 : s.bank > 0 ? 9 : 6) * WORLDS[world].beat;
     const beat = Math.sin(s.flapPh);
@@ -1459,6 +1578,9 @@ function draw(dt, alpha = 1) {
     for (const w of h.userData.wings) w.rotation.z = w.userData.side * (0.15 + (s.boost ? 0.65 : 0.45) * beat);
     for (const f of h.userData.fins) { f.rotation.z = f.userData.side * (-0.25 + 0.3 * beat); f.rotation.y = f.userData.side * 0.25 * Math.cos(s.flapPh); }
   }
+  const cdt = state === 'paused' ? 0 : dt;
+  n = drawCorpses(cdt, n);
+  drawMotes(cdt);
   bodyMesh.count = n;
   bodyMesh.instanceMatrix.needsUpdate = true;
   if (bodyMesh.instanceColor) bodyMesh.instanceColor.needsUpdate = true;
