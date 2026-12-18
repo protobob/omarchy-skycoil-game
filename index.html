@@ -39,7 +39,7 @@
 <body>
 <div id="hud">
   <div><div><span class="big" id="score">0</span> <span class="dim">LENGTH</span></div><div class="dim">BEST <span id="best">—</span></div><div id="feed"></div></div>
-  <div id="top"><span id="clock">4:00</span> · <span id="alive">12</span> ALIVE</div>
+  <div id="top"><span id="mode-name">FEAST</span> · <span id="clock">4:00</span> · <span id="alive">12</span> ALIVE</div>
   <div id="board"></div>
 </div>
 <canvas id="radar" width="380" height="380"></canvas>
@@ -51,6 +51,7 @@
   <p>Fly, eat the glowing orbs, grow long, and make the other snakes crash into you.</p>
   <p>Last snake flying wins, or the longest when the sky closes in.</p>
   <p><span class="key">Mouse</span> or <span class="key">WASD</span> to steer · <span class="key">Space</span> or <span class="key">click</span> to boost · <span class="key">Shift</span> barrel roll · <span class="key">C</span> camera</p>
+  <p>Mode: <span class="key">←</span> <span class="key" id="mode-pick">FEAST</span> <span class="key">→</span> <span class="dim" id="mode-desc"></span></p>
   <p>Press <span class="key">Space</span> to fly</p>
   <p class="dim">? for all controls</p>
 </div></div>
@@ -290,6 +291,8 @@ let _helpFrom = 'title';
 const R_START = 110, R_END = 42, MATCH_TIME = 240;
 const FIELD = 12, START_MASS = 20, PELLET_CAP = 8000, PELLETS_FIELD = 4600;
 const CRUISE = 12, BOOST = 22, TURN = 1.8, PATH_D = 0.25, PATH_N = 4096, MAX_SEGS = 320;
+const MODES = { feast: { name: 'FEAST', desc: 'eat the orbs to grow' }, growth: { name: 'GROWTH', desc: 'no food: everyone grows on their own, takedowns steal length' } };
+const GROW_RATE = 4;
 const BOT_NAMES = ['Zephyr', 'Kite', 'Cirrus', 'Nimbus', 'Gale', 'Vortex', 'Stratus', 'Squall', 'Drift', 'Halo', 'Sirocco', 'Jet', 'Mistral', 'Updraft', 'Tempest', 'Aurora'];
 const COLS = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'orange', 'accent'];
 
@@ -321,7 +324,7 @@ function nearGrid(g, x, y, z, fn) {
 
 // ---- world state ----
 let snakes = [], player, R, clock, camMode = saved.get('view', 'over') === 'first' ? 'first' : 'over', mouseOn = false, mouseDown = false;
-let invert = saved.get('invert', true), boostArmed = false, padX = 0, padY = 0, feedT = 0, eatTone = 0, eatT = 0, stepN = 0, endTimer = -1;
+let mode = saved.get('mode', 'feast') === 'growth' ? 'growth' : 'feast', invert = saved.get('invert', true), boostArmed = false, padX = 0, padY = 0, feedT = 0, eatTone = 0, eatT = 0, stepN = 0, endTimer = -1;
 const SEG_CAP = FIELD * MAX_SEGS + 64;
 const segX = new Float32Array(SEG_CAP), segY = new Float32Array(SEG_CAP), segZ = new Float32Array(SEG_CAP), segR = new Float32Array(SEG_CAP), segO = new Int16Array(SEG_CAP);
 let segN = 0;
@@ -408,6 +411,7 @@ function build() {
     composer.addPass(new THREE.OutputPass());
   }
 
+  setMode(mode);
   renderer.domElement.addEventListener('pointermove', e => { mouseOn = true; mouseDown = (e.buttons & 1) === 1; });
   renderer.domElement.addEventListener('pointerdown', e => { if (e.button === 0) mouseDown = true; });
   addEventListener('pointerup', e => { if (e.button === 0) mouseDown = false; });
@@ -480,7 +484,7 @@ function reset() {
   for (let i = 0; i < FIELD; i++) snakes.push(makeSnake(i, i ? names[i - 1] : 'You'));
   for (const s of snakes) { placeSnake(s); s.prevPos.copy(s.pos); s.prevQ.copy(s.q); s.ipos.copy(s.pos); s.iq.copy(s.q); }
   player = snakes[0];
-  for (let i = 0; i < PELLETS_FIELD; i++) spawnFieldPellet();
+  if (mode === 'feast') for (let i = 0; i < PELLETS_FIELD; i++) spawnFieldPellet();
   for (let i = 0; i < SPARK_N; i++) spLife[i] = 0;
   score = START_MASS;
   camQ.copy(player.q); camP.copy(player.pos);
@@ -510,14 +514,14 @@ function kill(s, by, why) {
   s.alive = false;
   const k = Math.max(1, Math.round(s.r * 0.75 / PATH_D));
   const drops = Math.max(4, Math.ceil(s.n / 2)), each = Math.max(1.2, s.mass * 0.8 / drops);
-  for (let d = 0; d < drops; d++) {
+  for (let d = 0; d < drops && mode === 'feast'; d++) {
     const j = (s.ph - d * 2 * k + PATH_N * 4) % PATH_N;
     if (d * 2 * k >= s.pc) break;
     addPellet(s.px[j] + (random() - 0.5) * s.r * 2, s.py[j] + (random() - 0.5) * s.r * 2, s.pz[j] + (random() - 0.5) * s.r * 2, each, d % 2 ? s.c2 : s.c1);
   }
   burst(s.pos.x, s.pos.y, s.pos.z, palCols[s.c1], 120, 14);
   heads[s.id].visible = false;
-  if (by) { by.kills++; }
+  if (by) { by.kills++; if (mode === 'growth' && by.alive) by.mass += s.mass / 3; }
   const near = player.pos.distanceTo(s.pos);
   if (s === player) { shake = 0.8; noise(0.8, 0.35, 500); sound(220, 0.6, 'sawtooth', 50, 0.12); }
   else if (by === player) { shake = 0.35; noise(0.4, 0.25, 900); sound(523, 0.12, 'square', 784, 0.1); setTimeout(() => sound(784, 0.2, 'square', 1046, 0.1), 90); feed(`You took down ${s.name}`); }
@@ -589,7 +593,16 @@ function botThink(s) {
     s.mode = 'eat';
     if (pV[bk] > 2 && s.mass > 26 && s.want.dot(s.fwd) > 0.8 && random() < 0.4 * s.aggr) s.boostWant = true;
   } else {
-    _v.randomDirection().multiplyScalar(0.4); s.want.add(_v).normalize(); s.mode = 'wander';
+    // No food in sight: head for the most open air, preferring to keep going straight.
+    let bestOpen = -1;
+    for (let t = 0; t < 8; t++) {
+      if (t === 0) _v2.copy(s.fwd); else _v2.randomDirection().addScaledVector(s.fwd, 1.2).normalize();
+      let clear = 0;
+      for (const d of [6, 12, 20, 30]) { _v.copy(s.pos).addScaledVector(_v2, d); if (blocked(_v, s.r + 1.5, s)) break; clear++; }
+      const sc = clear - _v2.distanceTo(s.fwd) * 0.3 - (s.pos.length() / R) * Math.max(0, _v2.dot(_v3.copy(s.pos).normalize()));
+      if (sc > bestOpen) { bestOpen = sc; s.want.copy(_v2); }
+    }
+    s.mode = 'wander';
   }
 }
 
@@ -654,7 +667,7 @@ function update(dt) {
       if (s.dropT <= 0) {
         s.dropT = 0.22; s.mass -= 1;
         const j = (s.ph - s.n * Math.max(1, Math.round(s.r * 0.75 / PATH_D)) + PATH_N * 4) % PATH_N;
-        addPellet(s.px[j], s.py[j], s.pz[j], 1, s.c1);
+        if (mode === 'feast') addPellet(s.px[j], s.py[j], s.pz[j], 1, s.c1);
       }
     }
     const lx = s.px[s.ph], ly = s.py[s.ph], lz = s.pz[s.ph];
@@ -663,6 +676,7 @@ function update(dt) {
       const steps = Math.floor(dd / PATH_D);
       for (let i = 1; i <= steps; i++) { const t = i * PATH_D / dd; pathPush(s, lx + (s.pos.x - lx) * t, ly + (s.pos.y - ly) * t, lz + (s.pos.z - lz) * t); }
     }
+    if (mode === 'growth') s.mass += GROW_RATE * dt;
     s.r = radiusOf(s.mass); s.n = segsOf(s.mass); s.peak = Math.max(s.peak, s.mass);
   }
 
@@ -719,7 +733,7 @@ function update(dt) {
   // Keep the sky stocked, and let the closing edge swallow what it passes.
   if (stepN % 6 === 0) {
     for (let k = 0; k < PELLET_CAP; k++) if (pA[k] && pX[k] * pX[k] + pY[k] * pY[k] + pZ[k] * pZ[k] > R * R) killPellet(k);
-    for (let i = 0; i < 24 && pFieldCount < PELLETS_FIELD; i++) spawnFieldPellet();
+    for (let i = 0; i < 24 && mode === 'feast' && pFieldCount < PELLETS_FIELD; i++) spawnFieldPellet();
   }
 
   score = player.alive ? player.mass : score;
@@ -728,16 +742,29 @@ function update(dt) {
   const alive = snakes.filter(s => s.alive);
   if (!player.alive) {
     const place = alive.length + 1;
-    return endRound(false, { title: 'SHOT DOWN', detail: `${player.killer === 'edge' ? 'You flew off the edge of the sky' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
+    return finish(false, { title: 'SHOT DOWN', detail: `${player.killer === 'edge' ? 'You flew off the edge of the sky' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
   }
-  if (alive.length === 1) { score = player.mass; return endRound(true, { title: 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
+  if (alive.length === 1) { score = player.mass; return finish(true, { title: 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
   if (clock <= 0) {
     const rank = alive.sort((a, b) => b.mass - a.mass).indexOf(player) + 1;
-    return endRound(rank === 1, { title: rank === 1 ? 'SKY KING' : 'THE SKY CLOSED', detail: `Longest of ${alive.length} left: ${rank === 1 ? 'you' : alive[0].name} · you placed ${rank}${ord(rank)} at length ${Math.floor(player.mass)}` });
+    return finish(rank === 1, { title: rank === 1 ? 'SKY KING' : 'THE SKY CLOSED', detail: `Longest of ${alive.length} left: ${rank === 1 ? 'you' : alive[0].name} · you placed ${rank}${ord(rank)} at length ${Math.floor(player.mass)}` });
   }
 }
 function toggleInvert() { invert = !invert; saved.set('invert', invert); feed(invert ? 'Inverted: up dips the nose' : 'Not inverted: up raises the nose'); }
-function screenInput(code) { if (ACTIONS.invert.includes(code)) { toggleInvert(); return true; } return false; }
+function screenInput(code) {
+  if (ACTIONS.invert.includes(code)) { toggleInvert(); return true; }
+  if (state === 'title' && (ACTIONS.left.includes(code) || ACTIONS.right.includes(code))) { setMode(mode === 'feast' ? 'growth' : 'feast'); sound(660, 0.06, 'triangle', 880, 0.06); return true; }
+  return false;
+}
+// Each mode keeps its own best.
+function setMode(m) {
+  mode = m; if (!FIXED_SEED) saved.set('mode', m);
+  best = saved.get(`best-${m}`, m === 'feast' ? saved.get('best', null) : null);
+  $('best').textContent = best === null ? '—' : formatScore(best);
+  if (state === 'title' && snakes.length) reset();   // the sky behind the title shows the mode
+  $('mode-pick').textContent = MODES[m].name; $('mode-desc').textContent = MODES[m].desc; $('mode-name').textContent = MODES[m].name;
+}
+function finish(won, opts) { endRound(won, opts); saved.set(`best-${mode}`, best); }
 const ord = n => (n % 100 >= 11 && n % 100 <= 13) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th';
 
 // ---- drawing ----
@@ -745,7 +772,11 @@ const _pads = new Set();
 function pollPad() {
   const pad = [...(navigator.getGamepads?.() ?? [])].find(p => p);
   padX = pad ? pad.axes[0] ?? 0 : 0; padY = pad ? pad.axes[1] ?? 0 : 0;
-  const map = [[0, 'Space'], [9, 'Escape'], [4, 'ShiftLeft'], [5, 'ShiftLeft'], [3, 'KeyC'], [7, 'Space'], [8, 'KeyI']];
+  // The stick also flicks between modes on the title screen.
+  const flick = state === 'playing' ? 0 : padX > 0.6 ? 1 : padX < -0.6 ? -1 : 0;
+  if (flick && flick !== pollPad.flick) { const code = flick > 0 ? 'ArrowRight' : 'ArrowLeft'; dispatchEvent(new KeyboardEvent('keydown', { code, key: code })); dispatchEvent(new KeyboardEvent('keyup', { code, key: code })); }
+  pollPad.flick = flick;
+  const map = [[0, 'Space'], [9, 'Escape'], [4, 'ShiftLeft'], [5, 'ShiftLeft'], [3, 'KeyC'], [7, 'Space'], [8, 'KeyI'], [14, 'ArrowLeft'], [15, 'ArrowRight']];
   for (const [b, code] of map) {
     const down = !!pad?.buttons[b]?.pressed, key = b + code;
     if (down && !_pads.has(key)) { _pads.add(key); dispatchEvent(new KeyboardEvent('keydown', { code, key: code })); }
