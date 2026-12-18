@@ -9,13 +9,14 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--foreground); font-family: ui-monospace, "JetBrainsMono Nerd Font", monospace; }
   canvas { display: block; }
   #hud { position: fixed; inset: 16px 20px auto 20px; display: flex; justify-content: space-between; align-items: flex-start; font-size: 20px; pointer-events: none; text-shadow: 0 1px 3px color-mix(in srgb, var(--background) 80%, transparent); }
+  #hud > div { padding: 6px 12px; border-radius: 10px; background: color-mix(in srgb, var(--background) 62%, transparent); }   /* readable on the sun's walls in any theme */
   #hud .big { font-size: 34px; color: var(--accent); }
   #top { text-align: center; letter-spacing: 2px; }
   #feed { font-size: 15px; margin-top: 6px; min-height: 18px; }
   #board { font-size: 15px; text-align: right; line-height: 1.45; min-width: 190px; }
   #board .me { color: var(--accent); }
   #radar { position: fixed; right: 18px; bottom: 18px; width: 190px; height: 190px; pointer-events: none; }
-  .glow { position: fixed; pointer-events: none; opacity: 0; --g: color-mix(in srgb, var(--red) 80%, transparent); }
+  .glow { position: fixed; pointer-events: none; opacity: 0; --g: color-mix(in srgb, var(--yellow) 70%, transparent); }   /* the surface is near: a breach is coming */
   #glow-l { left: 0; top: 0; bottom: 0; width: 24vw; background: linear-gradient(to right, var(--g), transparent); }
   #glow-r { right: 0; top: 0; bottom: 0; width: 24vw; background: linear-gradient(to left, var(--g), transparent); }
   #glow-t { left: 0; right: 0; top: 0; height: 26vh; background: linear-gradient(to bottom, var(--g), transparent); }
@@ -82,6 +83,7 @@
     <tr><td class="key">A D / ← →</td><td>Turn left, right</td></tr>
     <tr><td class="key">Space / click</td><td>Boost (burns length)</td></tr>
     <tr><td class="key">Shift</td><td>Barrel roll: a quick sideways dodge</td></tr>
+    <tr><td class="key">The surface</td><td>Fly through it to leap out of the sun, then dive back in. Boost first to leap higher</td></tr>
     <tr><td class="key">C</td><td>Over-the-head or first-person view</td></tr>
     <tr><td class="key">Gamepad</td><td>Left stick steer · A boost · LB/RB roll · Y camera · Back invert · Start pause</td></tr>
     <tr><td class="key">Esc / P</td><td>Pause, resume, back to all games</td></tr>
@@ -170,15 +172,17 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(PALETTE.background);
-scene.fog = new THREE.Fog(PALETTE.background, 60, 240);
+// Inside the sun: the air itself is glowing plasma, so distance fades everything into a deep orange.
+const PLASMA = new THREE.Color().setRGB(0.26, 0.06, 0.012);
+scene.background = PLASMA.clone();
+scene.fog = new THREE.FogExp2(PLASMA, 0.02);
 
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
 
 // Lit this way, a MeshStandardMaterial shows close to its PALETTE colour in dark and light themes alike.
 const _light = PALETTE.mode === 'light';
-scene.add(new THREE.HemisphereLight('#ffffff', PALETTE.background, _light ? 0.7 : 0.9));
-const sun = new THREE.DirectionalLight('#ffffff', _light ? 1.2 : 1.5);
+scene.add(new THREE.HemisphereLight('#fff0dc', '#c0501a', _light ? 0.7 : 0.9));   // warm all round: the plasma lights everything
+const sun = new THREE.DirectionalLight('#fff4e4', _light ? 1.2 : 1.5);
 sun.position.set(6, 15, 8);
 sun.castShadow = false;
 sun.shadow.mapSize.set(1024, 1024);
@@ -254,9 +258,14 @@ function pickPlane(y = 0) {
 
 // Sound, synthesized so the game stays one file. Browsers allow it only after a key press or click.
 let _audio = null, _muted = saved.get('muted', false);
+// The soundtrack: Dancing Water, looping quietly under everything. It follows mute and stops while the window is hidden.
+const music = new Audio('music.ogg');
+music.loop = true; music.volume = 0.18; music.muted = _muted;
 function _unlockSound() {
   try { _audio ??= new AudioContext(); _audio.resume(); } catch {}
+  if (music.paused && !document.hidden) music.play().catch(() => {});
 }
+document.addEventListener('visibilitychange', () => { if (document.hidden) music.pause(); else if (_audio) music.play().catch(() => {}); });
 function sound(freq = 440, seconds = 0.1, type = 'square', slideTo = freq, volume = 0.15) {
   if (_muted || _audio?.state !== 'running') return;
   const t = _audio.currentTime, osc = _audio.createOscillator(), gain = _audio.createGain();
@@ -285,6 +294,22 @@ function noise(seconds = 0.15, volume = 0.2, tone = 2000) {
   source.start(t);
 }
 
+// A soft whoosh for a wingbeat: noise swept through a band-pass, eased in and out.
+let _flapBuf = null;
+function flapSound(strong, vol = 1, pan = 0) {
+  if (_muted || _audio?.state !== 'running') return;
+  const ctx = _audio, t = ctx.currentTime, len = strong ? 0.22 : 0.3;
+  if (!_flapBuf) { _flapBuf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.4), ctx.sampleRate); const d = _flapBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+  const src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+  src.buffer = _flapBuf; src.playbackRate.value = 0.9 + Math.random() * 0.2;
+  bp.type = 'bandpass'; bp.Q.value = 1.2;
+  bp.frequency.setValueAtTime(strong ? 500 : 350, t); bp.frequency.exponentialRampToValueAtTime(strong ? 1300 : 900, t + len * 0.4); bp.frequency.exponentialRampToValueAtTime(300, t + len);
+  const v = (strong ? 0.22 : 0.15) * vol, sp = ctx.createStereoPanner(); sp.pan.value = pan;
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + len * 0.35); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+  src.connect(bp).connect(g).connect(sp).connect(ctx.destination);
+  src.start(t); src.stop(t + len);
+}
+
 const $ = id => document.getElementById(id);
 let state = 'title', score = 0, best = saved.get('best', null), shake = 0;
 let _helpFrom = 'title';
@@ -294,6 +319,7 @@ let _helpFrom = 'title';
 // =============================================================================
 const R_START = 55, R_END = 24, MATCH_TIME = 240;
 const FIELD = 12, START_MASS = 20, PELLET_CAP = 8000, PELLETS_FIELD = 1500;
+const GRAV = 24;   // pulls a snake that leaps out of the sun back down
 const CRUISE = 12, BOOST = 22, TURN = 1.8, PATH_D = 0.25, PATH_N = 8192, MAX_SEGS = 480;
 const MODES = { feast: { name: 'FEAST', desc: 'eat the orbs to grow' }, growth: { name: 'GROWTH', desc: 'no food: everyone grows fast on their own, takedowns steal length' } };
 const GROW_RATE = 8;
@@ -337,9 +363,18 @@ const pX = new Float32Array(PELLET_CAP), pY = new Float32Array(PELLET_CAP), pZ =
 let pFieldCount = 0;
 
 // ---- meshes ----
-let bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null;
-const heads = [], palCols = COLS.map(k => new THREE.Color(PALETTE[k]));
-const SPARK_N = 900, spPos = new Float32Array(SPARK_N * 3), spVel = new Float32Array(SPARK_N * 3), spCol = new Float32Array(SPARK_N * 3), spLife = new Float32Array(SPARK_N);
+let corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null;
+const plasmaTime = { value: 0 }, plasmaScale = { value: 400 }, heatAmp = { value: 1 };
+// Snake and food colours, kept apart from the sun's orange: warm hues burn white-hot instead
+// (yellow to cream, orange to near white), red turns rose, and the cool ones stay as they are.
+const heads = [], palCols = COLS.map(k => {
+  const c = new THREE.Color(PALETTE[k]), hsl = c.getHSL({});
+  if (hsl.h < 0.03 || hsl.h > 0.94) c.setHSL(0.93, Math.max(hsl.s, 0.6), Math.max(hsl.l, 0.62));
+  else if (hsl.h < 0.1) c.lerp(new THREE.Color(1, 1, 1), 0.72);
+  else if (hsl.h < 0.19) c.lerp(new THREE.Color(1, 1, 1), 0.55);
+  return c;
+}), palCss = palCols.map(c => '#' + c.getHexString());
+const SPARK_N = 1600, spPos = new Float32Array(SPARK_N * 3), spVel = new Float32Array(SPARK_N * 3), spCol = new Float32Array(SPARK_N * 3), spLife = new Float32Array(SPARK_N);
 let spNext = 0;
 const LINES = 70, lnPos = new Float32Array(LINES * 6), lnSeed = [];
 let lineAlpha = 0, fovNow = 72, rollVis = 0, camQ = new THREE.Quaternion(), camP = new THREE.Vector3();
@@ -349,28 +384,151 @@ function build() {
   scene.add(camera);
   const dark = PALETTE.mode === 'dark';
 
-  // The edge of the sky: a latitude/longitude cage drawn on a canvas.
-  const tc = document.createElement('canvas'); tc.width = 1024; tc.height = 512;
-  const g = tc.getContext('2d');
-  g.strokeStyle = '#ffffff'; g.lineWidth = 1.5;
-  for (let i = 0; i <= 32; i++) { g.beginPath(); g.moveTo(i * 32, 0); g.lineTo(i * 32, 512); g.stroke(); }
-  for (let i = 0; i <= 16; i++) { g.beginPath(); g.moveTo(0, i * 32); g.lineTo(1024, i * 32); g.stroke(); }
-  const tex = new THREE.CanvasTexture(tc); tex.colorSpace = THREE.SRGBColorSpace;
-  skyShell = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), new THREE.MeshBasicMaterial({ map: tex, color: PALETTE.red, transparent: true, opacity: 0.35, side: THREE.BackSide, depthWrite: false, fog: false }));
+  // The edge of the sky: the inside of a sun. The costly noise (granules, currents, hot threads)
+  // is drawn once into a cube texture at startup; each frame only blends and drifts that texture.
+  // R and G hold the surface at two moments, B a slow pattern that says where each part is in its boil.
+  {
+    const bakeScene = new THREE.Scene(), cubeRT = new THREE.WebGLCubeRenderTarget(512, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+    const bakeMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false,
+      vertexShader: `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `
+      varying vec3 vDir;
+      vec3 hash3(vec3 p) { p = vec3(dot(p, vec3(127.1, 311.7, 74.7)), dot(p, vec3(269.5, 183.3, 246.1)), dot(p, vec3(113.5, 271.9, 124.6))); return fract(sin(p) * 43758.5453); }
+      float vnoise(vec3 p) {
+        vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        float n000 = hash3(i).x, n100 = hash3(i + vec3(1,0,0)).x, n010 = hash3(i + vec3(0,1,0)).x, n110 = hash3(i + vec3(1,1,0)).x;
+        float n001 = hash3(i + vec3(0,0,1)).x, n101 = hash3(i + vec3(1,0,1)).x, n011 = hash3(i + vec3(0,1,1)).x, n111 = hash3(i + vec3(1,1,1)).x;
+        return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y), mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
+      }
+      float fbm(vec3 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + 3.1; a *= 0.5; } return s; }
+      // Granules: distance to the nearest and second-nearest drifting cell centre.
+      vec2 cells(vec3 p, float t) {
+        vec3 i = floor(p), f = fract(p); float d1 = 9.0, d2 = 9.0;
+        for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
+          vec3 g = vec3(x, y, z), h = hash3(i + g);
+          vec3 c = g + 0.5 + 0.38 * sin(t * (0.4 + h * 0.5) + 6.2831 * h) - f;
+          float d = dot(c, c);
+          if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+        }
+        return vec2(sqrt(d1), sqrt(d2));
+      }
+      float surface(vec3 d, float t) {
+        vec3 warp = vec3(fbm(d * 2.2 + t * 0.03), fbm(d * 2.2 + 7.3 - t * 0.025), fbm(d * 2.2 + 13.1 + t * 0.02)) - 0.5;
+        vec3 q = d + warp * 0.35;
+        vec2 c = cells(q * 14.0, t);
+        float lane = smoothstep(0.0, 0.32, c.y - c.x);           // dark between granules
+        float gran = (1.0 - c.x * 0.6) * lane;
+        float swirl = fbm(q * 5.0 + vec3(0.0, t * 0.05, 0.0));
+        float fil = pow(clamp(1.0 - abs(fbm(q * 9.0 - t * 0.04) - 0.5) * 6.0, 0.0, 1.0), 4.0);  // hot threads
+        return 0.25 + 0.55 * gran * (0.6 + swirl * 0.8) + 0.35 * fil;
+      }
+      void main() {
+        vec3 d = normalize(vDir);
+        gl_FragColor = vec4(surface(d, 0.0) / 1.2, surface(d, 4.0) / 1.2, fbm(d * 3.0 + 21.0), 1.0);
+      }`,
+    });
+    bakeScene.add(new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), bakeMat));
+    new THREE.CubeCamera(0.1, 10, cubeRT).update(renderer, bakeScene);
+    bakeMat.dispose();
+    skyShell = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), new THREE.ShaderMaterial({
+      side: THREE.DoubleSide, fog: false,
+      uniforms: { uTime: { value: 0 }, uHeat: { value: 0 }, uSun: { value: cubeRT.texture }, uFog: { value: PLASMA }, uDens: { value: scene.fog.density } },
+      vertexShader: `varying vec3 vDir; varying float vDist; void main() { vDir = position; vec4 mv = modelViewMatrix * vec4(position, 1.0); vDist = -mv.z; gl_Position = projectionMatrix * mv; }`,
+      fragmentShader: `
+        uniform float uTime, uHeat, uDens; uniform vec3 uFog; uniform samplerCube uSun; varying vec3 vDir; varying float vDist;
+        void main() {
+          vec3 d = normalize(vDir); float t = uTime;
+          // Slow drift and a gentle wobble, then each patch boils between the two baked moments.
+          vec3 w = d + 0.012 * vec3(sin(d.y * 9.0 + t * 0.7), sin(d.z * 9.0 + t * 0.6), sin(d.x * 9.0 + t * 0.8));
+          float a = t * 0.02, ca = cos(a), sa = sin(a);
+          w = vec3(ca * w.x - sa * w.z, w.y, sa * w.x + ca * w.z);
+          vec3 s = textureCube(uSun, w).rgb;
+          float e = mix(s.r, s.g, 0.5 + 0.5 * sin(t * 0.35 + s.b * 25.0)) * 1.2;
+          e *= 0.5 + 0.65 * uHeat;
+          vec3 col = mix(vec3(0.09, 0.012, 0.004), vec3(0.75, 0.16, 0.02), smoothstep(0.1, 0.55, e));
+          col = mix(col, vec3(1.0, 0.55, 0.15), smoothstep(0.5, 0.9, e));
+          col = mix(col, vec3(1.0, 0.85, 0.55), smoothstep(0.85, 1.2, e));
+          col *= (0.22 + 0.4 * e) * (0.75 + 0.5 * uHeat);
+          // Seen through the plasma: far walls half-veiled, a near wall clear.
+          float veil = (1.0 - exp(-pow(uDens * vDist, 2.0))) * 0.6 * (1.0 - 0.7 * uHeat);
+          gl_FragColor = vec4(mix(col, uFog, veil), 1.0);
+          #include <colorspace_fragment>
+        }`,
+    }));
+  }
   scene.add(skyShell);
+
+  // Seen from outside: a faint corona round the sun, and stars. The shell hides both from inside.
+  corona = new THREE.Mesh(new THREE.SphereGeometry(1.45, 48, 24), new THREE.ShaderMaterial({
+    side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+    uniforms: { uTime: plasmaTime, uR: { value: R_START } },
+    vertexShader: `varying vec3 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: `
+      uniform float uTime, uR; varying vec3 vW;
+      void main() {
+        // How close this line of sight passes to the sun's centre: glow falls off above the surface.
+        vec3 d = normalize(vW - cameraPosition);
+        float t = max(0.0, -dot(cameraPosition, d));
+        vec3 c = cameraPosition + d * t;
+        float h = max(0.0, length(c) / uR - 1.0);
+        float a = exp(-h * 16.0) * smoothstep(0.0, uR * 0.6, t) * (0.85 + 0.15 * sin(atan(c.y, c.x) * 9.0 + uTime * 0.6));
+        gl_FragColor = vec4(vec3(1.0, 0.45, 0.1) * a * 0.4, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+  corona.visible = false; scene.add(corona);
+  {
+    const n = 1400, sp = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { _v.randomDirection().multiplyScalar(112 + Math.random() * 12); sp.set([_v.x, _v.y, _v.z], i * 3); }
+    const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+    stars = new THREE.Points(sg, new THREE.PointsMaterial({ color: '#ffffff', size: 1.6, sizeAttenuation: false, fog: false }));
+    stars.visible = false; scene.add(stars);
+  }
 
   const dotC = document.createElement('canvas'); dotC.width = dotC.height = 32;
   { const d = dotC.getContext('2d'), gr = d.createRadialGradient(16, 16, 0, 16, 16, 16); gr.addColorStop(0, '#fff'); gr.addColorStop(0.5, 'rgba(255,255,255,0.8)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); d.fillStyle = gr; d.fillRect(0, 0, 32, 32); }
   const dotTex = new THREE.CanvasTexture(dotC);
-  // Dust motes, so speed and direction can be felt in open air.
-  const dn = 900, dp = new Float32Array(dn * 3);
-  for (let i = 0; i < dn; i++) { _v.randomDirection().multiplyScalar(Math.cbrt(Math.random()) * R_START); dp.set([_v.x, _v.y, _v.z], i * 3); }
-  const dg = new THREE.BufferGeometry(); dg.setAttribute('position', new THREE.BufferAttribute(dp, 3));
-  dust = new THREE.Points(dg, new THREE.PointsMaterial({ color: new THREE.Color(PALETTE.foreground).lerp(new THREE.Color(PALETTE.background), 0.45), size: 0.22, sizeAttenuation: true, map: dotTex, transparent: true, depthWrite: false }));
-  scene.add(dust);
+  // Embers carried on slow currents, so speed and direction can be felt in the plasma, and a few
+  // big faint blobs of brighter plasma drifting through. All the motion is in the vertex shader.
+  const plasmaPoints = (n, size, alpha) => {
+    const dp = new Float32Array(n * 3), ds = new Float32Array(n);
+    for (let i = 0; i < n; i++) { _v.randomDirection().multiplyScalar(Math.cbrt(Math.random()) * R_START); dp.set([_v.x, _v.y, _v.z], i * 3); ds[i] = Math.random(); }
+    const dg = new THREE.BufferGeometry();
+    dg.setAttribute('position', new THREE.BufferAttribute(dp, 3)); dg.setAttribute('aSeed', new THREE.BufferAttribute(ds, 1));
+    const pts = new THREE.Points(dg, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uTime: plasmaTime, uScale: plasmaScale, uSize: { value: size }, uAlpha: { value: alpha }, uMax: { value: size > 1 ? 400 : 24 } },
+      vertexShader: `
+        attribute float aSeed; uniform float uTime, uScale, uSize, uMax; varying float vA;
+        void main() {
+          vec3 p = position;
+          p += 1.6 * vec3(sin(p.y * 0.13 + uTime * 0.35 + aSeed * 6.3), sin(p.z * 0.13 + uTime * 0.3 + aSeed * 3.1), sin(p.x * 0.13 + uTime * 0.4 + aSeed * 9.7));
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          float d = max(-mv.z, 0.1);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = min(uScale * uSize * (0.6 + aSeed * 0.8) / d, uMax);
+          vA = (0.6 + 0.4 * sin(uTime * (1.2 + aSeed * 2.5) + aSeed * 40.0)) * smoothstep(0.3, 2.0, d) * exp(-d * 0.025);
+        }`,
+      fragmentShader: `
+        uniform float uAlpha; varying float vA;
+        void main() {
+          float r = length(gl_PointCoord - 0.5) * 2.0;
+          if (r > 1.0) discard;
+          float a = (1.0 - r) * (1.0 - r) * vA * uAlpha;
+          gl_FragColor = vec4(mix(vec3(1.0, 0.32, 0.04), vec3(1.0, 0.8, 0.45), vA * vA) * a, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    }));
+    pts.frustumCulled = false;
+    scene.add(pts);
+    return pts;
+  };
+  dust = plasmaPoints(900, 0.45, 1.8);
+  blobs = plasmaPoints(36, 22, 0.12);
 
   // Snake bodies: every segment of every snake in one instanced mesh.
-  bodyMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 9), new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.1 }), SEG_CAP);
+  bodyMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 9), sunSkin(new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.1 })), SEG_CAP);
   bodyMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   bodyMesh.setColorAt(0, _c.set('#ffffff'));
   bodyMesh.frustumCulled = false;
@@ -384,15 +542,32 @@ function build() {
 
   // Heads: a stretched sphere, two eyes and a glowing snout ring.
   const headGeo = new THREE.SphereGeometry(1, 20, 14), eyeGeo = new THREE.SphereGeometry(1, 12, 10);
+  const featherGeo = new THREE.SphereGeometry(1, 12, 6);
   const white = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.2 }), black = new THREE.MeshBasicMaterial({ color: '#0b0b10' });
   for (let i = 0; i < FIELD; i++) {
-    const grp = new THREE.Group(), mat = new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.15, emissiveIntensity: dark ? 0.35 : 0.1 });
+    const grp = new THREE.Group(), mat = sunSkin(new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.15, emissiveIntensity: dark ? 0.35 : 0.1 }));
     const head = new THREE.Mesh(headGeo, mat); head.scale.set(1.05, 0.85, 1.35); grp.add(head);
     for (const sx of [-1, 1]) {
       const e = new THREE.Mesh(eyeGeo, white); e.scale.setScalar(0.36); e.position.set(sx * 0.52, 0.32, -0.85); grp.add(e);
       const p = new THREE.Mesh(eyeGeo, black); p.scale.setScalar(0.18); p.position.set(sx * 0.58, 0.36, -1.12); grp.add(p);
     }
-    grp.userData.mat = mat;
+    // Feathered wings at the neck, like a feathered serpent: a fan of five plumes a side,
+    // alternating the snake's two colors, hinged so they can flap.
+    const mat2 = sunSkin(new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.1, emissiveIntensity: dark ? 0.3 : 0.08, side: THREE.DoubleSide }));
+    const wings = [];
+    for (const sx of [-1, 1]) {
+      const hinge = new THREE.Group(); hinge.position.set(sx * 0.55, 0.35, 0.75); hinge.userData.side = sx;
+      for (let f = 0; f < 5; f++) {
+        const len = 1.05 + 0.35 * Math.sin((f + 0.5) / 5 * Math.PI), fan = new THREE.Group();
+        fan.rotation.y = -sx * (-0.15 + f * 0.32); fan.rotation.x = 0.06 * f;
+        const plume = new THREE.Mesh(featherGeo, f % 2 ? mat2 : mat);
+        plume.scale.set(len * 0.5, 0.035, 0.15 + 0.03 * (2 - Math.abs(f - 2)));
+        plume.position.x = sx * len * 0.5;
+        fan.add(plume); hinge.add(fan);
+      }
+      grp.add(hinge); wings.push(hinge);
+    }
+    grp.userData.mat = mat; grp.userData.mat2 = mat2; grp.userData.wings = wings;
     scene.add(grp); heads.push(grp);
   }
 
@@ -408,12 +583,13 @@ function build() {
   speedLines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: PALETTE.foreground, transparent: true, opacity: 0, depthWrite: false, fog: false }));
   speedLines.frustumCulled = false; camera.add(speedLines);
 
-  if (dark) {
-    composer = new THREE.EffectComposer(renderer);
-    composer.addPass(new THREE.RenderPass(scene, camera));
-    composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.7, 0.5, 0.55));
-    composer.addPass(new THREE.OutputPass());
-  }
+  // Light themes skip the bloom; they keep their antialiasing with a multisampled target.
+  const pr = renderer.getPixelRatio();
+  composer = dark ? new THREE.EffectComposer(renderer)
+    : new THREE.EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth * pr, innerHeight * pr, { type: THREE.HalfFloatType, samples: 4 }));
+  composer.addPass(new THREE.RenderPass(scene, camera));
+  if (dark) composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.7, 0.5, 0.55));
+  composer.addPass(heatPass = makeHeatPass());
 
   setMode(mode);
   addEventListener('keydown', startAmbience); renderer.domElement.addEventListener('pointerdown', startAmbience);
@@ -423,7 +599,55 @@ function build() {
   addEventListener('blur', () => { mouseDown = false; });
 }
 
+// Snake skin in the sun: a dark sunspot core with a rim glowing in the snake's own colour, so the
+// outline reads against the bright plasma. Colour above 1 (the travelling pulses) glows outright.
+function sunSkin(mat) {
+  mat.onBeforeCompile = sh => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `
+      float rim = pow(1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0), 2.2);
+      vec3 skin = min(diffuseColor.rgb, vec3(1.0)), hot = diffuseColor.rgb - skin;
+      outgoingLight = outgoingLight * mix(0.38, 1.0, rim) + skin * rim * 1.5 + hot * 1.3;
+      #include <opaque_fragment>`);
+  };
+  return mat;
+}
+
+// The last pass: the picture seen through moving plasma, a slow wobble like heat haze under water,
+// warmer toward the corners. It stands in for OutputPass, converting to the screen's colours.
+function makeHeatPass() {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { tDiffuse: { value: null }, uTime: plasmaTime, uAspect: { value: 1 }, uAmp: heatAmp },
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: `
+      uniform sampler2D tDiffuse; uniform float uTime, uAspect, uAmp; varying vec2 vUv;
+      void main() {
+        vec2 p = vUv * vec2(uAspect, 1.0) * 5.0, c = vUv - 0.5;
+        vec2 off = vec2(sin(p.y * 1.7 + uTime * 1.3 + sin(p.x * 1.1 + uTime * 0.7)),
+                        cos(p.x * 1.5 - uTime * 1.1 + sin(p.y * 0.9 - uTime * 0.5)));
+        float edge = dot(c, c);
+        vec4 col = texture2D(tDiffuse, vUv + off * (0.0016 + 0.004 * edge) * uAmp);
+        col.rgb += vec3(0.16, 0.035, 0.0) * edge * uAmp;
+        gl_FragColor = col;
+        #include <colorspace_fragment>
+      }`,
+    depthTest: false, depthWrite: false,
+  });
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat), qScene = new THREE.Scene(), qCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  quad.frustumCulled = false; qScene.add(quad);
+  return {
+    enabled: true, needsSwap: true, clear: false, renderToScreen: false,
+    setSize(w, h) { mat.uniforms.uAspect.value = w / h; },
+    render(r, writeBuffer, readBuffer) {
+      mat.uniforms.tDiffuse.value = readBuffer.texture;
+      r.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+      r.render(qScene, qCam);
+    },
+    dispose() { mat.dispose(); quad.geometry.dispose(); },
+  };
+}
+
 function resized() {
+  plasmaScale.value = innerHeight * renderer.getPixelRatio() / 2;
   if (composer) composer.setSize(innerWidth, innerHeight);
 }
 
@@ -434,7 +658,7 @@ function makeSnake(id, name) {
     id, name, alive: true, mass: START_MASS, r: radiusOf(START_MASS), n: segsOf(START_MASS),
     pos: new THREE.Vector3(), q: new THREE.Quaternion(), prevPos: new THREE.Vector3(), prevQ: new THREE.Quaternion(), ipos: new THREE.Vector3(), iq: new THREE.Quaternion(), yawT: 0, pitchT: 0, fwd: new THREE.Vector3(0, 0, -1),
     px: new Float32Array(PATH_N), py: new Float32Array(PATH_N), pz: new Float32Array(PATH_N), ph: 0, pc: 0,
-    c1, c2, boost: false, dropT: 0, rollT: 0, rollCd: 0, rollDir: 1, kills: 0, peak: START_MASS,
+    c1, c2, air: false, vel: new THREE.Vector3(), boost: false, dropT: 0, rollT: 0, rollCd: 0, rollDir: 1, kills: 0, bank: 0, peak: START_MASS,
     yaw: 0, pitch: 0, want: new THREE.Vector3(0, 0, -1), think: random() * 0.1, aggr: 0.3 + random() * 0.7, mode: 'eat', boostWant: false,
   };
 }
@@ -453,7 +677,7 @@ function placeSnake(s) {
   _v3.copy(s.pos).normalize(); _v2.addScaledVector(_v3, -_v2.dot(_v3) - 0.2).normalize();
   _m.lookAt(new THREE.Vector3(), _v2, AX_Y); s.q.setFromRotationMatrix(_m);
   s.fwd.set(0, 0, -1).applyQuaternion(s.q);
-  s.ph = 0; s.pc = 0;
+  s.ph = 0; s.pc = 0; s.air = false;
   const back = s.n * Math.max(1, Math.round(s.r * 0.75 / PATH_D)) + 4;
   for (let k = back; k >= 0; k--) pathPush(s, s.pos.x - s.fwd.x * k * PATH_D, s.pos.y - s.fwd.y * k * PATH_D, s.pos.z - s.fwd.z * k * PATH_D);
   s.want.copy(s.fwd);
@@ -498,6 +722,7 @@ function reset() {
   for (let i = 0; i < FIELD; i++) {
     const m = heads[i].userData.mat, s = snakes[i];
     m.color.copy(palCols[s.c1]); m.emissive.copy(palCols[s.c1]);
+    const m2 = heads[i].userData.mat2; m2.color.copy(palCols[s.c2]); m2.emissive.copy(palCols[s.c2]);
   }
 }
 
@@ -514,6 +739,26 @@ function burst(x, y, z, col, n, speed = 9) {
   }
 }
 
+function wake(x, y, z, r, col) {
+  const k = spNext = (spNext + 1) % SPARK_N;
+  _v.randomDirection().multiplyScalar(r * 0.6);
+  spPos[k * 3] = x + _v.x; spPos[k * 3 + 1] = y + _v.y; spPos[k * 3 + 2] = z + _v.z;
+  _v.randomDirection().multiplyScalar(1.2);
+  spVel[k * 3] = _v.x; spVel[k * 3 + 1] = _v.y; spVel[k * 3 + 2] = _v.z;
+  spCol[k * 3] = col.r * 1.6; spCol[k * 3 + 1] = col.g * 1.6; spCol[k * 3 + 2] = col.b * 1.6;
+  spLife[k] = 0.45 + Math.random() * 0.4;
+}
+
+// Breaking the surface, out or back in: a spray of plasma, and a whoosh if it's you or near you.
+const ORIGIN = new THREE.Vector3(), PLASMA_HOT = new THREE.Color(1, 0.55, 0.12), PLASMA_WHITE = new THREE.Color(1, 0.85, 0.55);
+function splash(s, out) {
+  burst(s.pos.x, s.pos.y, s.pos.z, PLASMA_HOT, 26, out ? 10 : 7);
+  burst(s.pos.x, s.pos.y, s.pos.z, PLASMA_WHITE, 10, out ? 6 : 4);
+  const near = player ? player.pos.distanceTo(s.pos) : 99;
+  if (s === player) { shake = Math.max(shake, out ? 0.25 : 0.35); noise(out ? 0.45 : 0.6, 0.22, out ? 1400 : 500); sound(out ? 180 : 320, 0.35, 'sine', out ? 420 : 90, 0.08); }
+  else if (near < 40) noise(0.4, 0.12 * (1 - near / 40), 800);
+}
+
 function kill(s, by, why) {
   if (!s.alive) return;
   s.alive = false;
@@ -526,7 +771,7 @@ function kill(s, by, why) {
   }
   burst(s.pos.x, s.pos.y, s.pos.z, palCols[s.c1], 120, 14);
   heads[s.id].visible = false;
-  if (by) { by.kills++; if (mode === 'growth' && by.alive) by.mass += s.mass / 3; }
+  if (by) { by.kills++; if (mode === 'growth' && by.alive) by.bank += s.mass / 3; }   // grown in over the next few seconds, not all at once
   const near = player.pos.distanceTo(s.pos);
   if (s === player) { shake = 0.8; noise(0.8, 0.35, 500); sound(220, 0.6, 'sawtooth', 50, 0.12); }
   else if (by === player) { shake = 0.35; noise(0.4, 0.25, 900); sound(523, 0.12, 'square', 784, 0.1); setTimeout(() => sound(784, 0.2, 'square', 1046, 0.1), 90); feed(`You took down ${s.name}`); }
@@ -664,8 +909,24 @@ function update(dt) {
     s.q.normalize();
     s.fwd.set(0, 0, -1).applyQuaternion(s.q);
     const spd = s.boost ? BOOST : CRUISE;
-    s.pos.addScaledVector(s.fwd, spd * dt);
-    if (s.rollT > 0) { s.rollT -= dt; _v.set(1, 0, 0).applyQuaternion(s.q); s.pos.addScaledVector(_v, s.rollDir * 16 * dt); }
+    if (s.air) {
+      // Out of the sun, like a whale breaching: gravity bends the leap back down. Steering only
+      // nudges the flight a little, and the nose follows the arc.
+      s.boost = false;
+      const v = s.vel.length();
+      s.vel.lerp(_v.copy(s.fwd).multiplyScalar(v), Math.min(1, 1.2 * dt));
+      s.vel.addScaledVector(_v.copy(s.pos).normalize(), -GRAV * dt);
+      s.pos.addScaledVector(s.vel, dt);
+      _v2.copy(s.vel).normalize(); _v3.set(0, 1, 0).applyQuaternion(s.q);
+      _m.lookAt(ORIGIN, _v2, _v3); _q.setFromRotationMatrix(_m);
+      s.q.slerp(_q, 1 - Math.exp(-8 * dt));
+      s.fwd.set(0, 0, -1).applyQuaternion(s.q);
+      if (s.pos.length() < R) { s.air = false; splash(s, false); }
+    } else {
+      s.pos.addScaledVector(s.fwd, spd * dt);
+      if (s.pos.length() > R) { s.air = true; s.vel.copy(s.fwd).multiplyScalar(spd * 1.15); splash(s, true); }
+    }
+    if (s.rollT > 0) { s.rollT -= dt; if (!s.air) { _v.set(1, 0, 0).applyQuaternion(s.q); s.pos.addScaledVector(_v, s.rollDir * 16 * dt); } }
     s.rollCd -= dt;
     if (s.boost) {
       s.dropT -= dt;
@@ -681,7 +942,11 @@ function update(dt) {
       const steps = Math.floor(dd / PATH_D);
       for (let i = 1; i <= steps; i++) { const t = i * PATH_D / dd; pathPush(s, lx + (s.pos.x - lx) * t, ly + (s.pos.y - ly) * t, lz + (s.pos.z - lz) * t); }
     }
-    if (mode === 'growth') s.mass += GROW_RATE * dt;
+    if (mode === 'growth') {
+      // A takedown's stolen length comes in as double-speed growth until it's used up.
+      const extra = Math.min(s.bank, GROW_RATE * dt);
+      s.mass += GROW_RATE * dt + extra; s.bank -= extra;
+    }
     s.r = radiusOf(s.mass); s.n = segsOf(s.mass); s.peak = Math.max(s.peak, s.mass);
   }
 
@@ -700,7 +965,6 @@ function update(dt) {
   // Crashes.
   for (const s of snakes) {
     if (!s.alive) continue;
-    if (s.pos.length() > R - s.r * 0.5) { kill(s, null, 'edge'); continue; }
     let hitBy = -1;
     nearGrid(segGrid, s.pos.x, s.pos.y, s.pos.z, i => {
       if (segO[i] === s.id) return false;
@@ -863,7 +1127,9 @@ function draw(dt, alpha = 1) {
     const k = Math.max(1, Math.round(s.r * 0.75 / PATH_D));
     const f = THREE.MathUtils.clamp(((s.ipos.x - s.px[s.ph]) * s.fwd.x + (s.ipos.y - s.py[s.ph]) * s.fwd.y + (s.ipos.z - s.pz[s.ph]) * s.fwd.z) / PATH_D, 0, 1);
     const skip = s === player && camMode === 'first' ? 3 : 0;
-    const pulse = s.boost ? 0.35 : 0;
+    // Bands of light run head to tail like light along a magnetic loop, faster on a boost.
+    s.bandPh = (s.bandPh ?? s.id * 2.3) + dt * (s.boost ? 16 : 6);
+    let tail = -1;
     for (let i = 1 + skip; i <= s.n && i * k < s.pc; i++) {
       const j = (s.ph - i * k + PATH_N * 4) % PATH_N, j1 = (j + 1) % PATH_N;
       const taper = i > s.n - 8 ? 0.45 + 0.55 * (s.n - i) / 8 : 1;
@@ -872,16 +1138,35 @@ function draw(dt, alpha = 1) {
       _m.makeScale(_s.x, _s.y, _s.z).setPosition(s.px[j] + (s.px[j1] - s.px[j]) * f, s.py[j] + (s.py[j1] - s.py[j]) * f, s.pz[j] + (s.pz[j1] - s.pz[j]) * f);
       bodyMesh.setMatrixAt(n, _m);
       _c.copy(palCols[Math.floor(i / 3) % 2 ? s.c2 : s.c1]);
-      const glow = pulse * Math.max(0, Math.sin(tNow * 18 - i * 0.5));
-      if (glow) _c.lerp(WHITE, glow * 0.5);
+      const band = Math.max(0, Math.sin(s.bandPh - i * 0.32)) ** 12;
+      if (band > 0.01) _c.lerp(WHITE, band * 0.3).multiplyScalar(1 + band * (s.boost ? 2 : 1.2));
       bodyMesh.setColorAt(n, _c);
-      n++;
+      n++; tail = j;
+    }
+    // An ember wake streams off the tail, so a snake can be followed through the haze.
+    if (tail >= 0 && state !== 'paused') {
+      s.wakeT = (s.wakeT ?? 0) + dt * (s.boost ? 70 : 28);
+      for (; s.wakeT >= 1; s.wakeT--) wake(s.px[tail], s.py[tail], s.pz[tail], s.r, palCols[Math.random() < 0.5 ? s.c1 : s.c2]);
     }
     const h = heads[s.id];
     h.visible = !(s === player && camMode === 'first');
     h.position.copy(s.ipos); h.quaternion.copy(s.iq);
     if (s.rollT > 0) { _q.setFromAxisAngle(AX_Z, (1 - s.rollT / 0.45) * Math.PI * 2 * -s.rollDir); h.quaternion.multiply(_q); }
     h.scale.setScalar(s.r * 1.15);
+    // Wings beat steadily, quicker and wider on a boost; each snake keeps its own rhythm.
+    s.flapPh = (s.flapPh ?? s.id * 1.7) + dt * (s.boost ? 13 : s.bank > 0 ? 9 : 6);
+    const beat = Math.sin(s.flapPh);
+    // Each downstroke whooshes: your own up close, other snakes quieter with distance and panned to their side.
+    if (state === 'playing' && player?.alive && Math.cos(s.flapPh) < 0 && (s.flapCos ?? 1) >= 0) {
+      if (s === player) flapSound(s.boost);
+      else {
+        _v.copy(s.ipos).sub(camera.position);
+        const d = _v.length();
+        if (d < 35) { _v.applyQuaternion(_q.copy(camera.quaternion).invert()); flapSound(s.boost, 0.7 * (1 - d / 35) ** 2, THREE.MathUtils.clamp(_v.x / (d + 1), -1, 1) * 0.8); }
+      }
+    }
+    s.flapCos = Math.cos(s.flapPh);
+    for (const w of h.userData.wings) w.rotation.z = w.userData.side * (0.15 + (s.boost ? 0.65 : 0.45) * beat);
   }
   bodyMesh.count = n;
   bodyMesh.instanceMatrix.needsUpdate = true;
@@ -910,7 +1195,10 @@ function draw(dt, alpha = 1) {
   // The edge of the sky glows brighter as you near it.
   skyShell.scale.setScalar(R ?? R_START);
   const edge = player ? R - player.pos.length() : 99;
-  skyShell.material.opacity = THREE.MathUtils.damp(skyShell.material.opacity, 0.1 + Math.max(0, 1 - edge / 18) * 0.55, 6, dt);
+  skyShell.material.uniforms.uTime.value = tNow;
+  plasmaTime.value = tNow;
+  skyShell.material.uniforms.uHeat.value = THREE.MathUtils.damp(skyShell.material.uniforms.uHeat.value, Math.max(0, 1 - edge / 18), 6, dt);
+  corona.scale.setScalar(R ?? R_START); corona.material.uniforms.uR.value = R ?? R_START;
 
   // Camera: first person from the snake's eyes, or chasing behind.
   const p = player;
@@ -931,8 +1219,17 @@ function draw(dt, alpha = 1) {
     }
     camera.position.copy(camP);
     if (!p.alive) camera.position.addScaledVector(_v.set(0, 0, 1).applyQuaternion(camQ), 6);
+    // Outside the sun: clear black space, stars and corona; the plasma haze and shimmer fade away.
+    const out = camera.position.length() > (R ?? R_START);
+    camOut = THREE.MathUtils.damp(camOut, out ? 1 : 0, 10, dt);
+    stars.visible = corona.visible = out;
+    dust.visible = blobs.visible = !out;
+    scene.fog.density = 0.02 * (1 - camOut);
+    skyShell.material.uniforms.uDens.value = scene.fog.density;
+    scene.background.copy(PLASMA).multiplyScalar(1 - camOut);
+    heatAmp.value = 1 - camOut * 0.85;
     // The screen's edges glow red on the side facing the nearest wall.
-    const near = state === 'playing' && p.alive ? Math.pow(THREE.MathUtils.clamp(1 - (R - p.ipos.length()) / 18, 0, 1), 1.3) : 0;
+    const near = state === 'playing' && p.alive && !p.air ? Math.pow(THREE.MathUtils.clamp(1 - (R - p.ipos.length()) / 18, 0, 1), 1.3) : 0;
     _v.copy(p.ipos).normalize().applyQuaternion(_qi.copy(camera.quaternion).invert());
     const ahead = Math.max(0, -_v.z) * 0.8;
     const glow = { l: Math.max(0, -_v.x), r: Math.max(0, _v.x), t: Math.max(0, _v.y), b: Math.max(0, -_v.y) };
@@ -995,7 +1292,7 @@ function drawRadar(p) {
     const d = _v.length(); if (d > RANGE * 1.4) continue;
     const f = Math.min(1, d / RANGE), a = Math.atan2(_v.x, -_v.z), rr = f * (C - 10);
     const x = C + Math.sin(a) * rr, y = C - Math.cos(a) * rr, sz = 6 + s.r * 4, up = _v.y > 2, down = _v.y < -2;
-    g.fillStyle = PALETTE[COLS[s.c1]]; g.globalAlpha = d > RANGE ? 0.45 : 1;
+    g.fillStyle = palCss[s.c1]; g.globalAlpha = d > RANGE ? 0.45 : 1;
     g.beginPath();
     if (up) { g.moveTo(x, y - sz); g.lineTo(x + sz, y + sz * 0.8); g.lineTo(x - sz, y + sz * 0.8); }
     else if (down) { g.moveTo(x, y + sz); g.lineTo(x + sz, y - sz * 0.8); g.lineTo(x - sz, y - sz * 0.8); }
@@ -1044,7 +1341,7 @@ let _accumulator = 0;
 function frame() {
   const dt = Math.min(_clock.getDelta(), 0.1);       // a hidden window must not leap ahead
 
-  if (wasPressed('mute')) { _muted = !_muted; saved.set('muted', _muted); }
+  if (wasPressed('mute')) { _muted = !_muted; saved.set('muted', _muted); music.muted = _muted; }
   if (state === 'help') {
     if (_pressed.size) show(_helpFrom);
   } else if (wasPressed('help') && state !== 'playing') {
