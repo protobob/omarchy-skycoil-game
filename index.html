@@ -320,7 +320,7 @@ function nearGrid(g, x, y, z, fn) {
 
 // ---- world state ----
 let snakes = [], player, R, clock, camMode = saved.get('cam', 'first'), mouseOn = false, mouseDown = false;
-let padX = 0, padY = 0, feedT = 0, eatTone = 0, eatT = 0, stepN = 0, endTimer = -1;
+let boostArmed = false, padX = 0, padY = 0, feedT = 0, eatTone = 0, eatT = 0, stepN = 0, endTimer = -1;
 const SEG_CAP = FIELD * MAX_SEGS + 64;
 const segX = new Float32Array(SEG_CAP), segY = new Float32Array(SEG_CAP), segZ = new Float32Array(SEG_CAP), segR = new Float32Array(SEG_CAP), segO = new Int16Array(SEG_CAP);
 let segN = 0;
@@ -444,7 +444,7 @@ function makeSnake(id, name) {
   const c1 = id === 0 ? 7 : (id * 3) % 7, c2 = (c1 + 2 + (id % 3)) % 8;
   return {
     id, name, alive: true, mass: START_MASS, r: radiusOf(START_MASS), n: segsOf(START_MASS),
-    pos: new THREE.Vector3(), q: new THREE.Quaternion(), fwd: new THREE.Vector3(0, 0, -1),
+    pos: new THREE.Vector3(), q: new THREE.Quaternion(), prevPos: new THREE.Vector3(), prevQ: new THREE.Quaternion(), ipos: new THREE.Vector3(), iq: new THREE.Quaternion(), yawT: 0, pitchT: 0, fwd: new THREE.Vector3(0, 0, -1),
     px: new Float32Array(PATH_N), py: new Float32Array(PATH_N), pz: new Float32Array(PATH_N), ph: 0, pc: 0,
     c1, c2, boost: false, dropT: 0, rollT: 0, rollCd: 0, rollDir: 1, kills: 0, peak: START_MASS,
     yaw: 0, pitch: 0, want: new THREE.Vector3(0, 0, -1), think: random() * 0.1, aggr: 0.3 + random() * 0.7, mode: 'eat', boostWant: false,
@@ -501,14 +501,14 @@ function reset() {
   for (let i = names.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [names[i], names[j]] = [names[j], names[i]]; }
   snakes = [];
   for (let i = 0; i < FIELD; i++) snakes.push(makeSnake(i, i ? names[i - 1] : 'You'));
-  for (const s of snakes) placeSnake(s);
+  for (const s of snakes) { placeSnake(s); s.prevPos.copy(s.pos); s.prevQ.copy(s.q); s.ipos.copy(s.pos); s.iq.copy(s.q); }
   player = snakes[0];
   for (let i = 0; i < PELLETS_FIELD; i++) spawnFieldPellet();
   for (let i = 0; i < SPARK_N; i++) spLife[i] = 0;
   score = START_MASS;
   camQ.copy(player.q); camP.copy(player.pos);
   $('feed').textContent = '';
-  mouseOn = false;
+  mouseOn = false; boostArmed = false;
   for (let i = 0; i < FIELD; i++) {
     const m = heads[i].userData.mat, s = snakes[i];
     m.color.copy(palCols[s.c1]); m.emissive.copy(palCols[s.c1]);
@@ -621,8 +621,8 @@ function steerToward(s, dir) {
   _qi.copy(s.q).invert();
   _v.copy(dir).applyQuaternion(_qi);
   const yaw = Math.atan2(-_v.x, -_v.z), pitch = Math.atan2(_v.y, Math.hypot(_v.x, _v.z));
-  s.yaw = THREE.MathUtils.clamp(yaw * 3, -1, 1);
-  s.pitch = THREE.MathUtils.clamp(pitch * 3, -1, 1);
+  s.yawT = THREE.MathUtils.clamp(yaw * 3, -1, 1);
+  s.pitchT = THREE.MathUtils.clamp(pitch * 3, -1, 1);
 }
 
 function update(dt) {
@@ -639,8 +639,9 @@ function update(dt) {
   }
   if (Math.abs(padX) > 0.15 || Math.abs(padY) > 0.15) { yaw = -padX; pitch = -padY; }
   if (player.alive) {
-    player.yaw = yaw; player.pitch = pitch;
-    player.boost = (isHeld('action') || (mouseDown && mouseOn)) && player.mass > 12;
+    player.yawT = yaw; player.pitchT = pitch;
+    if (!isHeld('action') && !mouseDown) boostArmed = true;   // the key that started the round is not a boost
+    player.boost = boostArmed && (isHeld('action') || (mouseDown && mouseOn)) && player.mass > 12;
     if (wasPressed('roll') && player.rollCd <= 0) { player.rollT = 0.45; player.rollCd = 1.4; player.rollDir = yaw > 0 ? -1 : 1; sound(300, 0.25, 'triangle', 900, 0.06); }
   }
   if (wasPressed('view')) { camMode = camMode === 'first' ? 'chase' : 'first'; saved.set('cam', camMode); }
@@ -657,6 +658,10 @@ function update(dt) {
   // Move.
   for (const s of snakes) {
     if (!s.alive) continue;
+    s.prevPos.copy(s.pos); s.prevQ.copy(s.q);
+    // Turning eases in and out, like banking.
+    const ease = s === player ? 7 : 9;
+    s.yaw = THREE.MathUtils.damp(s.yaw, s.yawT, ease, dt); s.pitch = THREE.MathUtils.damp(s.pitch, s.pitchT, ease, dt);
     const turn = TURN * (1 - Math.min(0.35, (s.r - 0.5) * 0.14));
     _q.setFromAxisAngle(AX_Y, s.yaw * turn * dt); s.q.multiply(_q);
     _q.setFromAxisAngle(AX_X, s.pitch * turn * dt); s.q.multiply(_q);
@@ -775,25 +780,28 @@ function pollPad() {
 }
 
 let boardT = 0, tNow = 0;
-function draw(dt) {
+function draw(dt, alpha = 1) {
   pollPad();
   tNow += dt;
   const live = state === 'playing' || state === 'over' || state === 'won';
   document.body.classList.toggle('playing', state === 'playing');
   for (const id of ['hud', 'radar', 'reticle']) $(id).classList.toggle('hide', state === 'title');
 
-  // Bodies.
+  // Bodies, drawn between simulation steps so motion stays even at any frame rate.
   let n = 0;
+  const a = state === 'playing' ? alpha : 1;
   for (const s of snakes) {
     if (!s.alive) continue;
+    s.ipos.lerpVectors(s.prevPos, s.pos, a); s.iq.slerpQuaternions(s.prevQ, s.q, a);
     const k = Math.max(1, Math.round(s.r * 0.75 / PATH_D));
+    const f = THREE.MathUtils.clamp(((s.ipos.x - s.px[s.ph]) * s.fwd.x + (s.ipos.y - s.py[s.ph]) * s.fwd.y + (s.ipos.z - s.pz[s.ph]) * s.fwd.z) / PATH_D, 0, 1);
     const skip = s === player && camMode === 'first' ? 3 : 0;
     const pulse = s.boost ? 0.35 : 0;
     for (let i = 1 + skip; i <= s.n && i * k < s.pc; i++) {
-      const j = (s.ph - i * k + PATH_N * 4) % PATH_N;
+      const j = (s.ph - i * k + PATH_N * 4) % PATH_N, j1 = (j + 1) % PATH_N;
       const taper = i > s.n - 8 ? 0.45 + 0.55 * (s.n - i) / 8 : 1;
       _s.setScalar(s.r * taper);
-      _m.makeScale(_s.x, _s.y, _s.z).setPosition(s.px[j], s.py[j], s.pz[j]);
+      _m.makeScale(_s.x, _s.y, _s.z).setPosition(s.px[j] + (s.px[j1] - s.px[j]) * f, s.py[j] + (s.py[j1] - s.py[j]) * f, s.pz[j] + (s.pz[j1] - s.pz[j]) * f);
       bodyMesh.setMatrixAt(n, _m);
       _c.copy(palCols[Math.floor(i / 3) % 2 ? s.c2 : s.c1]);
       const glow = pulse * Math.max(0, Math.sin(tNow * 18 - i * 0.5));
@@ -803,7 +811,7 @@ function draw(dt) {
     }
     const h = heads[s.id];
     h.visible = !(s === player && camMode === 'first');
-    h.position.copy(s.pos); h.quaternion.copy(s.q);
+    h.position.copy(s.ipos); h.quaternion.copy(s.iq);
     if (s.rollT > 0) { _q.setFromAxisAngle(AX_Z, (1 - s.rollT / 0.45) * Math.PI * 2 * -s.rollDir); h.quaternion.multiply(_q); }
     h.scale.setScalar(s.r * 1.15);
   }
@@ -841,17 +849,17 @@ function draw(dt) {
   // Camera: first person from the snake's eyes, or chasing behind.
   const p = player;
   if (p) {
-    camQ.slerp(p.q, 1 - Math.exp(-(camMode === 'first' ? 14 : 6) * dt));
+    camQ.slerp(p.iq, 1 - Math.exp(-(camMode === 'first' ? 20 : 5) * dt));
     rollVis = p.rollT > 0 ? (1 - p.rollT / 0.45) * Math.PI * 2 * -p.rollDir : 0;
     camera.quaternion.copy(camQ);
     // Lean into turns.
     _q.setFromAxisAngle(AX_Z, p.yaw * 0.25 + rollVis); camera.quaternion.multiply(_q);
     if (camMode === 'first') {
       _v.set(0, p.r * 0.45, -p.r * 0.2).applyQuaternion(camQ);
-      camP.copy(p.pos).add(_v);
+      camP.copy(p.ipos).add(_v);
     } else {
       _v.set(0, 2.5 + p.r * 2.2, 7 + p.r * 5).applyQuaternion(camQ);
-      camP.lerp(_v2.copy(p.pos).add(_v), 1 - Math.exp(-10 * dt));
+      camP.lerp(_v2.copy(p.ipos).add(_v), 1 - Math.exp(-6 * dt));
       _v.set(0, 1 + p.r, 0).applyQuaternion(camQ);
     }
     camera.position.copy(camP);
