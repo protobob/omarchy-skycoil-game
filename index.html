@@ -288,7 +288,7 @@ let _helpFrom = 'title';
 // THE GAME — Skycoil: flying snakes inside a shrinking sphere of sky.
 // =============================================================================
 const R_START = 110, R_END = 42, MATCH_TIME = 240;
-const FIELD = 12, START_MASS = 20, PELLET_CAP = 4200, PELLETS_FIELD = 2300;
+const FIELD = 12, START_MASS = 20, PELLET_CAP = 8000, PELLETS_FIELD = 4600;
 const CRUISE = 12, BOOST = 22, TURN = 1.8, PATH_D = 0.25, PATH_N = 4096, MAX_SEGS = 320;
 const BOT_NAMES = ['Zephyr', 'Kite', 'Cirrus', 'Nimbus', 'Gale', 'Vortex', 'Stratus', 'Squall', 'Drift', 'Halo', 'Sirocco', 'Jet', 'Mistral', 'Updraft', 'Tempest', 'Aurora'];
 const COLS = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'orange', 'accent'];
@@ -297,7 +297,7 @@ const radiusOf = m => 0.5 + Math.min(2.5, Math.sqrt(m) * 0.06);
 const segsOf = m => Math.min(MAX_SEGS, 6 + Math.floor(m * 0.45));
 const AX_X = new THREE.Vector3(1, 0, 0), AX_Y = new THREE.Vector3(0, 1, 0), AX_Z = new THREE.Vector3(0, 0, 1);
 const _q = new THREE.Quaternion(), _qi = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
-const _m = new THREE.Matrix4(), _s = new THREE.Vector3(), _c = new THREE.Color();
+const WHITE = new THREE.Color(1, 1, 1), _m = new THREE.Matrix4(), _s = new THREE.Vector3(), _c = new THREE.Color();
 
 // ---- spatial hash: a counting sort into 32k buckets, rebuilt without allocating ----
 const CS = 6, HB = 1 << 15, HMASK = HB - 1;
@@ -328,10 +328,9 @@ let segN = 0;
 const segGrid = makeGrid(SEG_CAP), pelGrid = makeGrid(PELLET_CAP);
 const pX = new Float32Array(PELLET_CAP), pY = new Float32Array(PELLET_CAP), pZ = new Float32Array(PELLET_CAP), pV = new Float32Array(PELLET_CAP), pC = new Uint8Array(PELLET_CAP), pA = new Uint8Array(PELLET_CAP);
 let pFieldCount = 0;
-const rocks = [];
 
 // ---- meshes ----
-let bodyMesh, pelletMesh, rockGroup, skyShell, dust, speedLines, sparks, composer = null;
+let bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null;
 const heads = [], palCols = COLS.map(k => new THREE.Color(PALETTE[k]));
 const SPARK_N = 900, spPos = new Float32Array(SPARK_N * 3), spVel = new Float32Array(SPARK_N * 3), spCol = new Float32Array(SPARK_N * 3), spLife = new Float32Array(SPARK_N);
 let spNext = 0;
@@ -390,27 +389,6 @@ function build() {
     scene.add(grp); heads.push(grp);
   }
 
-  // Floating rock islands with grassy caps.
-  rockGroup = new THREE.Group(); scene.add(rockGroup);
-  const rockMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(PALETTE.muted).lerp(new THREE.Color(PALETTE.foreground), 0.15), roughness: 0.95, flatShading: true });
-  const capMat = new THREE.MeshStandardMaterial({ color: PALETTE.green, roughness: 0.8, flatShading: true });
-  const rr = () => random();
-  for (let tries = 0; rocks.length < 11 && tries < 400; tries++) {
-    const rad = 4 + rr() * 7;
-    _v.set(rr() * 2 - 1, rr() * 2 - 1, rr() * 2 - 1);
-    if (_v.length() > 1) continue;
-    _v.multiplyScalar(R_END - rad - 2);
-    if (_v.length() < 14) continue;
-    if (rocks.some(k => k.p.distanceTo(_v) < k.r + rad + 10)) continue;
-    rocks.push({ p: _v.clone(), r: rad });
-    const isl = new THREE.Group(); isl.position.copy(_v);
-    const top = new THREE.Mesh(new THREE.DodecahedronGeometry(rad, 1), rockMat); top.scale.set(1, 0.55, 1); isl.add(top);
-    const under = new THREE.Mesh(new THREE.ConeGeometry(rad * 0.85, rad * 1.5, 7), rockMat); under.rotation.x = Math.PI; under.position.y = -rad * 0.9; isl.add(under);
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.92, rad * 0.98, rad * 0.18, 9), capMat); cap.position.y = rad * 0.5; isl.add(cap);
-    isl.rotation.y = rr() * 6;
-    rockGroup.add(isl);
-  }
-
   // Sparks for bursts.
   const sg = new THREE.BufferGeometry();
   sg.setAttribute('position', new THREE.BufferAttribute(spPos, 3)); sg.setAttribute('color', new THREE.BufferAttribute(spCol, 3));
@@ -457,7 +435,6 @@ function placeSnake(s) {
     _v.set(random() * 2 - 1, random() * 2 - 1, random() * 2 - 1);
     if (_v.length() > 1) continue;
     _v.multiplyScalar(R_START * 0.55);
-    if (rocks.some(k => k.p.distanceTo(_v) < k.r + 14)) continue;
     if (snakes.some(o => o !== s && o.pos.lengthSq() && o.pos.distanceTo(_v) < 22)) continue;
     break;
   }
@@ -488,7 +465,6 @@ function spawnFieldPellet() {
     _v.set(random() * 2 - 1, random() * 2 - 1, random() * 2 - 1);
     if (_v.lengthSq() > 1) continue;
     _v.multiplyScalar(R * 0.94);
-    if (rocks.some(k => k.p.distanceTo(_v) < k.r + 1)) continue;
     addPellet(_v.x, _v.y, _v.z, 1, Math.floor(random() * 8));
     return;
   }
@@ -545,14 +521,13 @@ function kill(s, by, why) {
   const near = player.pos.distanceTo(s.pos);
   if (s === player) { shake = 0.8; noise(0.8, 0.35, 500); sound(220, 0.6, 'sawtooth', 50, 0.12); }
   else if (by === player) { shake = 0.35; noise(0.4, 0.25, 900); sound(523, 0.12, 'square', 784, 0.1); setTimeout(() => sound(784, 0.2, 'square', 1046, 0.1), 90); feed(`You took down ${s.name}`); }
-  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why === 'edge' ? `${s.name} flew off the edge` : why === 'rock' ? `${s.name} hit a rock` : `${by ? by.name : '?'} took down ${s.name}`); }
+  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why === 'edge' ? `${s.name} flew off the edge` : `${by ? by.name : '?'} took down ${s.name}`); }
   s.killer = by ? by.name : why;
 }
 
-// Is a ball at p of radius rad blocked by rocks, the edge or another body? (for bot probes)
+// Is a ball at p of radius rad blocked by the edge or another body? (for bot probes)
 function blocked(p, rad, self) {
   if (p.length() > R - rad - 2) return true;
-  for (const k of rocks) if (p.distanceTo(k.p) < k.r + rad + 1) return true;
   return nearGrid(segGrid, p.x, p.y, p.z, i => {
     if (segO[i] === self.id) return false;
     const dx = segX[i] - p.x, dy = segY[i] - p.y, dz = segZ[i] - p.z, rr = segR[i] + rad + 0.6;
@@ -707,9 +682,6 @@ function update(dt) {
   for (const s of snakes) {
     if (!s.alive) continue;
     if (s.pos.length() > R - s.r * 0.5) { kill(s, null, 'edge'); continue; }
-    let rockHit = false;
-    for (const k of rocks) if (s.pos.distanceTo(k.p) < k.r * 0.85 + s.r * 0.7) rockHit = true;
-    if (rockHit) { kill(s, null, 'rock'); continue; }
     let hitBy = -1;
     nearGrid(segGrid, s.pos.x, s.pos.y, s.pos.z, i => {
       if (segO[i] === s.id) return false;
@@ -747,7 +719,7 @@ function update(dt) {
   // Keep the sky stocked, and let the closing edge swallow what it passes.
   if (stepN % 6 === 0) {
     for (let k = 0; k < PELLET_CAP; k++) if (pA[k] && pX[k] * pX[k] + pY[k] * pY[k] + pZ[k] * pZ[k] > R * R) killPellet(k);
-    for (let i = 0; i < 12 && pFieldCount < PELLETS_FIELD; i++) spawnFieldPellet();
+    for (let i = 0; i < 24 && pFieldCount < PELLETS_FIELD; i++) spawnFieldPellet();
   }
 
   score = player.alive ? player.mass : score;
@@ -756,7 +728,7 @@ function update(dt) {
   const alive = snakes.filter(s => s.alive);
   if (!player.alive) {
     const place = alive.length + 1;
-    return endRound(false, { title: 'SHOT DOWN', detail: `${player.killer === 'edge' ? 'You flew off the edge of the sky' : player.killer === 'rock' ? 'You hit a rock' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
+    return endRound(false, { title: 'SHOT DOWN', detail: `${player.killer === 'edge' ? 'You flew off the edge of the sky' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
   }
   if (alive.length === 1) { score = player.mass; return endRound(true, { title: 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
   if (clock <= 0) {
@@ -808,7 +780,7 @@ function draw(dt, alpha = 1) {
       bodyMesh.setMatrixAt(n, _m);
       _c.copy(palCols[Math.floor(i / 3) % 2 ? s.c2 : s.c1]);
       const glow = pulse * Math.max(0, Math.sin(tNow * 18 - i * 0.5));
-      if (glow) _c.lerp(_v3.set(1, 1, 1), glow * 0.5);
+      if (glow) _c.lerp(WHITE, glow * 0.5);
       bodyMesh.setColorAt(n, _c);
       n++;
     }
@@ -847,7 +819,6 @@ function draw(dt, alpha = 1) {
   const edge = player ? R - player.pos.length() : 99;
   skyShell.material.opacity = THREE.MathUtils.damp(skyShell.material.opacity, 0.1 + Math.max(0, 1 - edge / 30) * 0.55, 6, dt);
   $('warn').style.display = state === 'playing' && edge < 18 ? 'block' : 'none';
-  rockGroup.children.forEach((r, i) => { r.rotation.y += dt * 0.05 * (i % 2 ? 1 : -1); });
 
   // Camera: first person from the snake's eyes, or chasing behind.
   const p = player;
@@ -867,7 +838,6 @@ function draw(dt, alpha = 1) {
       _q.setFromAxisAngle(AX_X, -0.2); camera.quaternion.multiply(_q);
     }
     camera.position.copy(camP);
-    for (const k of rocks) { const d = camera.position.distanceTo(k.p), min = k.r * 1.05 + 0.5; if (d < min) camera.position.sub(k.p).multiplyScalar(min / Math.max(d, 0.01)).add(k.p); }
     if (!p.alive) camera.position.addScaledVector(_v.set(0, 0, 1).applyQuaternion(camQ), 6);
     const fov = (camMode === 'first' ? 78 : 72) + (p.boost && p.alive ? 16 : 0);
     fovNow = THREE.MathUtils.damp(fovNow, fov, 6, dt);
