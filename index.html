@@ -163,7 +163,8 @@ function random() {
 // Without WebGL nothing can draw, so say so in the window rather than show a title screen that never starts.
 let renderer;
 try {
-  renderer = new THREE.WebGLRenderer({ antialias: true });
+  // No multisampling on the canvas: every frame goes through the composer, whose own target carries it where wanted.
+  renderer = new THREE.WebGLRenderer({ antialias: false });
 } catch (error) {
   for (const screen of document.querySelectorAll('.screen, #hud')) screen.remove();
   document.body.insertAdjacentHTML('beforeend', '<div class="screen show"><div><h1>NO 3D</h1><p>This game needs WebGL, and the browser could not start it on this computer.</p><p class="dim"></p></div></div>');
@@ -373,7 +374,7 @@ function fForest(d, h) {
 // Faces follow the cube-map convention: direction = N + s·U + t·V on face [N, U, V].
 const CUBE = [[1, 0, 0, 0, 0, -1, 0, -1, 0], [-1, 0, 0, 0, 0, 1, 0, -1, 0], [0, 1, 0, 1, 0, 0, 0, 0, 1],
               [0, -1, 0, 1, 0, 0, 0, 0, -1], [0, 0, 1, 1, 0, 0, 0, -1, 0], [0, 0, -1, -1, 0, 0, 0, -1, 0]];
-const FG = 120, FV = FG + 1;
+const FG = 96, FV = FG + 1;
 const fRaw = new Float32Array(6 * FV * FV), fObj = new Float32Array(6 * FG * FG), fKind = new Uint8Array(6 * FG * FG);
 let fGx = 0, fGy = 0, fFace = 0;
 function fLocate(x, y, z) {
@@ -607,6 +608,11 @@ function ensureFantasy() {
 
   // Wizards' towers: a tall tapering stone shaft on a rocky knoll, windows, a balcony, a pointed hat of a roof,
   // and a glowing orb floating above with sparkles round it.
+  const haloTex = (() => {   // a soft round glow
+    const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, 'rgba(255,255,255,0.9)'); g.addColorStop(0.25, 'rgba(255,255,255,0.45)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c);
+  })();
   F.towers.forEach((t, ti) => {
     const h0 = ground(t.c) - 0.3 * FU; fFrame(t.c, h0, ti * 1.7, fr);
     const stone = C('#8a8478'), trim = C('#4d4a5e'), hat = C(t.hat);
@@ -619,6 +625,8 @@ function ensureFantasy() {
     fStamp(t.c, 1.5 * FU, h0 + 11 * FU, 2); fStamp(t.c, 2.3 * FU, h0 + 1.3 * FU, 2);
     const orb = new THREE.Mesh(new THREE.SphereGeometry(0.55, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(...t.orb) }));
     orb.matrixAutoUpdate = false; orb.userData.base = new THREE.Matrix4().copy(fr); orb.userData.ph = ti * 1.3; fLand.add(orb); fOrbs.push(orb);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTex, color: new THREE.Color().setRGB(...t.orb.map(v => v / Math.max(...t.orb))), blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+    halo.scale.setScalar(4.2); orb.add(halo);
     fMarks.push({ p: atP(0, 9, 0), kind: 'tower', cd: 0 });
   });
 
@@ -1103,6 +1111,9 @@ function flapSound(strong, vol = 1, pan = 0) {
 }
 
 const $ = id => document.getElementById(id);
+// The HUD changes a little every frame; writing only what changed spares the browser restyling the page each time.
+const setText = (el, v) => { v = String(v); if (el._t !== v) { el._t = v; el.textContent = v; } };
+const setStyle = (el, k, v) => { v = String(v); if (el['_' + k] !== v) { el['_' + k] = v; el.style[k] = v; } };
 let state = 'title', score = 0, best = saved.get('best', null), shake = 0;
 let _helpFrom = 'title';
 
@@ -1130,7 +1141,7 @@ const _q = new THREE.Quaternion(), _qi = new THREE.Quaternion(), _v = new THREE.
 const WHITE = new THREE.Color(1, 1, 1), _m = new THREE.Matrix4(), _s = new THREE.Vector3(), _c = new THREE.Color();
 
 // ---- spatial hash: a counting sort into 32k buckets, rebuilt without allocating ----
-const CS = 6, HB = 1 << 15, HMASK = HB - 1;
+const CS = 6, HB = 1 << 12, HMASK = HB - 1;   // 4096 buckets: plenty for a sky this size, and cheap to clear every step
 const hcell = (cx, cy, cz) => (((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) >>> 0) & HMASK;
 function makeGrid(cap) { return { start: new Int32Array(HB + 1), cur: new Int32Array(HB), items: new Int32Array(cap), cell: new Int32Array(cap) }; }
 function buildGrid(g, n, X, Y, Z, ok) {
@@ -1162,7 +1173,7 @@ let pFieldCount = 0;
 // ---- meshes ----
 const planetMeshes = [];
 const cloudAngle = { value: 0 };
-let spikeMesh, eyeWhite, cloudShell, puffs, spaceShell, earthGlobe, earthAir, moon, asteroids, sats, proteins, cellShell, nucleus, strandMesh, rungMesh, seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null;
+let spikeMesh, eyeWhite, cloudShell, puffs, spaceShell, earthGlobe, earthAir, moon, asteroids, sats, proteins, cellShell, nucleus, strandMesh, rungMesh, seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null, bloomPass = null;
 const plasmaTime = { value: 0 }, plasmaScale = { value: 400 }, heatAmp = { value: 1 };
 // Snake and food colours, kept apart from the sun's orange: warm hues burn white-hot instead
 // (yellow to cream, orange to near white), red turns rose, and the cool ones stay as they are.
@@ -1241,6 +1252,29 @@ function dragonWing(sx) {
   tri.push(W, T[3], S);
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(tri.flat(), 3)); g.computeVertexNormals();
   return { g, W, bones: [[S, W, 0.09], ...T.slice(0, 3).map(t => [W, t, 0.05])] };
+}
+// Bake a group's fixed parts together, one mesh for each material, so a dragon costs a few draw calls instead of dozens.
+// Parts in `keep` stay as they are (the skin's scale pattern is worked out from each part's own shape).
+function mergeParts(parent, keep = []) {
+  const byMat = new Map();
+  for (const o of [...parent.children]) {
+    if (!o.isMesh || keep.includes(o)) continue;
+    o.updateMatrix();
+    const g = o.geometry.clone().applyMatrix4(o.matrix);
+    (byMat.get(o.material) ?? byMat.set(o.material, []).get(o.material)).push({ o, g: g.index ? g.toNonIndexed() : g });
+  }
+  for (const [m, list] of byMat) {
+    if (list.length < 2) continue;
+    const names = ['position', 'normal', 'uv'].filter(a => list.every(e => e.g.attributes[a]));
+    const out = new THREE.BufferGeometry();
+    for (const a of names) {
+      const size = list[0].g.attributes[a].itemSize, arr = new Float32Array(list.reduce((n, e) => n + e.g.attributes[a].array.length, 0));
+      let at = 0; for (const e of list) { arr.set(e.g.attributes[a].array, at); at += e.g.attributes[a].array.length; }
+      out.setAttribute(a, new THREE.BufferAttribute(arr, size));
+    }
+    for (const e of list) parent.remove(e.o);
+    parent.add(new THREE.Mesh(out, m));
+  }
 }
 // Spines along a dragon's back: one on every other segment, swept toward the tail.
 const SPIKE_L = new THREE.Matrix4().compose(new THREE.Vector3(0, 0.8, 0), new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.55, 0, 0)), new THREE.Vector3(0.26, 0.75, 0.26));
@@ -1896,13 +1930,13 @@ function build() {
     // a little rider in the saddle (a knight, a wizard or a ranger); and fire, when it boosts.
     const dragonGrp = new THREE.Group(), dwings = [];
     const part = (geo, m, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0, parent = dragonGrp) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.scale.set(sx, sy, sz); o.rotation.set(rx, ry, rz); parent.add(o); return o; };
-    part(headGeo, mat, 0, -0.1, -1.25, 0.5, 0.44, 0.85);              // snout
-    part(headGeo, mat2, 0, -0.42, -1.05, 0.46, 0.22, 0.8);            // jaw
+    const skinned = [part(headGeo, mat, 0, -0.1, -1.25, 0.5, 0.44, 0.85),   // snout
+      part(headGeo, mat2, 0, -0.42, -1.05, 0.46, 0.22, 0.8)];          // jaw
     for (const sx of [-1, 1]) {
       part(eyeGeo, black, sx * 0.12, 0.02, -2.0, 0.06, 0.04, 0.05);      // nostrils
       part(hornGeo, ivory, sx * 0.42, 0.5, 0.35, 0.16, 1.25, 0.16, 1.15, 0, -sx * 0.3);   // horns sweeping back
       part(hornGeo, ivory, sx * 0.72, 0.0, 0.35, 0.09, 0.6, 0.09, 1.3, 0, -sx * 1.0);    // cheek spikes
-      part(headGeo, mat2, sx * 0.45, 0.5, -0.72, 0.3, 0.11, 0.42);      // brows
+      skinned.push(part(headGeo, mat2, sx * 0.45, 0.5, -0.72, 0.3, 0.11, 0.42));   // brows
       part(hornGeo, ivory, sx * 0.22, -0.42, -1.72, 0.05, 0.25, 0.05, Math.PI);   // fangs
     }
     for (let k = 0; k < 3; k++) part(hornGeo, mat2, 0, 0.72 - k * 0.04, 0.15 + k * 0.38, 0.1, 0.42 - k * 0.06, 0.1, 0.9);   // a crest down the back of the head
@@ -1917,7 +1951,7 @@ function build() {
         hinge.add(bone);
       }
       part(hornGeo, ivory, wing.W[0], wing.W[1], wing.W[2], 0.07, 0.3, 0.07, -0.6, 0, -sx * 0.5, hinge);   // the claw at the wrist
-      dragonGrp.add(hinge); dwings.push(hinge);
+      mergeParts(hinge); dragonGrp.add(hinge); dwings.push(hinge);
     }
     const rider = new THREE.Group(), cloth = new THREE.MeshStandardMaterial({ roughness: 0.8 }), cloth2 = new THREE.MeshStandardMaterial({ roughness: 0.8 });
     const glow = new THREE.MeshBasicMaterial(), type = i % 3;
@@ -1945,6 +1979,7 @@ function build() {
     const breath = new THREE.Group(); breath.position.set(0, -0.2, -2.0);
     { const pl = new THREE.Mesh(flameGeo, breathMat); pl.rotation.x = -Math.PI / 2; pl.position.z = -1.3; breath.add(pl);
       const co = new THREE.Mesh(flameGeo, breathCore); co.rotation.x = -Math.PI / 2; co.position.z = -0.6; co.scale.set(0.5, 0.46, 0.5); breath.add(co); }
+    mergeParts(dragonGrp, skinned); mergeParts(rider);
     breath.visible = false; dragonGrp.add(breath); dragonGrp.visible = false;
     grp.add(wingGrp, finGrp, pegGrp, rocketGrp, dragonGrp);
     Object.assign(grp.userData, { dragonGrp, dwings, rider, cape, breath, cloth, cloth2, memMat, glow });
@@ -2119,7 +2154,7 @@ function build() {
   composer = dark ? new THREE.EffectComposer(renderer)
     : new THREE.EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth * pr, innerHeight * pr, { type: THREE.HalfFloatType, samples: 4 }));
   composer.addPass(new THREE.RenderPass(scene, camera));
-  if (dark) composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.7, 0.5, 0.55));
+  if (dark) composer.addPass(bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.7, 0.5, 0.55));
   composer.addPass(heatPass = makeHeatPass());
 
   applyWorld(world);
@@ -2229,9 +2264,27 @@ function makeHeatPass() {
   };
 }
 
+// Resolution that gives way on a slow GPU: below 50 fps the picture is drawn with fewer pixels, a tenth at a time
+// (down to 70%), and creeps back up after a few seconds of full speed. A level that failed soon after a climb
+// isn't tried again until the world changes.
+let resScale = 1, resCap = 1, resGood = 0, resRoseAt = -1e9, resWait = 0;
+function setRes(k) {
+  resScale = Math.round(k * 10) / 10;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2) * resScale);
+  resized();
+}
+function adaptRes(fps, now) {
+  if (resWait > 0) { resWait--; return; }   // let a change settle before judging it
+  if (fps < 50 && resScale > 0.7) {
+    if (now - resRoseAt < 5000) resCap = resScale - 0.1;
+    setRes(resScale - 0.1); resGood = 0; resWait = 2;
+  } else if (fps >= 57 && resScale < resCap - 0.01) {
+    if (++resGood >= 6) { setRes(resScale + 0.1); resGood = 0; resRoseAt = now; resWait = 2; }
+  } else resGood = 0;
+}
 function resized() {
   plasmaScale.value = innerHeight * renderer.getPixelRatio() / 2;
-  if (composer) composer.setSize(innerWidth, innerHeight);
+  if (composer) { composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight); }
 }
 
 // ---- snakes ----
@@ -2314,7 +2367,7 @@ function reset() {
   featherMesh.instanceMatrix.needsUpdate = true;
   score = START_MASS;
   camQ.copy(player.q); camP.copy(player.pos);
-  $('feed').textContent = '';
+  setText($('feed'), '');
   mouseOn = false; boostArmed = false;
   for (let i = 0; i < FIELD; i++) {
     const m = heads[i].userData.mat, s = snakes[i];
@@ -2326,7 +2379,7 @@ function reset() {
   }
 }
 
-function feed(text) { $('feed').textContent = text; feedT = 3.5; }
+function feed(text) { setText($('feed'), text); feedT = 3.5; }
 
 function burst(x, y, z, col, n, speed = 9) {
   for (let i = 0; i < n; i++) {
@@ -2394,6 +2447,9 @@ function wake(x, y, z, r, col, fwd) {
 
 // Switch every world-dependent look: shells, haze, light, particles, colours, and wings or fins.
 function applyWorld(w) {
+  resCap = 1; if (resScale < 1 && renderer) setRes(1);   // each world finds its own level
+  // Fantasy is daylight with little to glow, and its land is costly already: it does without bloom (its orbs carry their own halos).
+  if (bloomPass) bloomPass.enabled = w !== 'fantasy';
   world = w; const W = WORLDS[w];
   if (!FIXED_SEED) saved.set('world', w);
   skyShell.visible = w === 'sun'; seaShell.visible = w === 'ocean'; earthShell.visible = cloudShell.visible = puffs.visible = w === 'sky'; sunBall.visible = w === 'sky' || w === 'fantasy';
@@ -2418,7 +2474,10 @@ function applyWorld(w) {
   skinOcean.value = w === 'ocean' ? 1 : 0; skinSky.value = w === 'sky' ? 1 : 0; skinCell.value = w === 'cell' ? 1 : 0; skinSpace.value = w === 'space' ? 1 : 0; skinFantasy.value = w === 'fantasy' ? 1 : 0;
   blobs.material.uniforms.uWisp.value = w === 'sky' ? 1 : 0;
   for (const h of heads) {
-    h.userData.wingGrp.visible = w === 'sun'; h.userData.finGrp.visible = w === 'ocean'; h.userData.pegGrp.visible = w === 'sky'; h.userData.rocketGrp.visible = w === 'space'; h.userData.dragonGrp.visible = w === 'fantasy';
+    // Only this world's parts stay on the head: the rest come off, so no time goes on placing them every frame.
+    for (const [ww, k] of [['sun', 'wingGrp'], ['ocean', 'finGrp'], ['sky', 'pegGrp'], ['space', 'rocketGrp'], ['fantasy', 'dragonGrp']]) {
+      const g = h.userData[k], on = w === ww; g.visible = on; if (on) h.add(g); else h.remove(g);
+    }
     for (const m of [h.userData.mat, h.userData.mat2]) { m.userData.glow ??= m.emissiveIntensity; m.emissiveIntensity = w === 'ocean' ? m.userData.glow * 0.25 : m.userData.glow; }
   }
   for (const g of document.querySelectorAll('.glow')) g.style.setProperty('--g', `color-mix(in srgb, ${W.glow} 70%, transparent)`);
@@ -3014,7 +3073,11 @@ function draw(dt, alpha = 1) {
   pollPad();
   // Frames per second, counted over half a second at a time.
   const now = performance.now(); draw.fpsN = (draw.fpsN ?? 0) + 1; draw.fpsT ??= now;
-  if (now - draw.fpsT >= 500) { $('fps').textContent = `${Math.round(draw.fpsN * 1000 / (now - draw.fpsT))} FPS`; draw.fpsN = 0; draw.fpsT = now; }
+  if (now - draw.fpsT >= 500) {
+    const fps = draw.fpsN * 1000 / (now - draw.fpsT); draw.fpsN = 0; draw.fpsT = now;
+    if (state === 'playing') adaptRes(fps, now);
+    setText($('fps'), `${Math.round(fps)} FPS` + (resScale < 1 ? ` · ${Math.round(resScale * 100)}% res` : ''));
+  }
   tNow += dt;
   const live = state === 'playing' || state === 'over' || state === 'won';
   document.body.classList.toggle('playing', state === 'playing');
@@ -3148,6 +3211,7 @@ function draw(dt, alpha = 1) {
       for (const w of u.dwings) { w.rotation.z = w.userData.side * (0.05 + (s.boost ? 0.75 : 0.55) * beat); w.rotation.y = w.userData.side * 0.15 * Math.cos(s.flapPh); }
       u.cape.rotation.x = -(0.7 + 0.25 * Math.sin(tNow * 11 + s.id * 2) + (s.boost ? 0.4 : 0));
       u.rider.position.y = 0.86 + 0.03 * Math.sin(s.flapPh * 2);
+      u.rider.visible = s === player || h.position.distanceToSquared(camera.position) < 38 * 38;   // too small to see from far off
       // Fire on a boost: a flickering jet from the jaws, throwing embers ahead.
       s.fire = THREE.MathUtils.damp(s.fire ?? 0, s.boost ? 1 : 0, 9, dt);
       const flick = 0.85 + 0.15 * Math.sin(tNow * 41 + s.id) + 0.1 * Math.sin(tNow * 27 + s.id * 3);
@@ -3212,15 +3276,16 @@ function draw(dt, alpha = 1) {
   bodyMesh.instanceMatrix.needsUpdate = true;
   if (bodyMesh.instanceColor) bodyMesh.instanceColor.needsUpdate = true;
 
-  // Pellets twinkle.
+  // Pellets twinkle. Only the live ones are drawn, packed at the front, and only that much is sent to the GPU.
+  let pn = 0;
   for (let k = 0; k < PELLET_CAP; k++) {
-    const sz = pA[k] ? (pV[k] > 1 ? 0.35 + Math.sqrt(pV[k]) * 0.16 : 0.3) * (1 + 0.2 * Math.sin(tNow * 4 + k)) : 0;
+    if (!pA[k]) continue;
+    const sz = (pV[k] > 1 ? 0.35 + Math.sqrt(pV[k]) * 0.16 : 0.3) * (1 + 0.2 * Math.sin(tNow * 4 + k));
     _m.makeRotationY(tNow + k).scale(_s.setScalar(sz)).setPosition(pX[k], pY[k], pZ[k]);
-    pelletMesh.setMatrixAt(k, _m);
-    if (pA[k]) pelletMesh.setColorAt(k, palCols[pC[k]]);
+    pelletMesh.setMatrixAt(pn, _m); pelletMesh.setColorAt(pn, palCols[pC[k]]); pn++;
   }
-  pelletMesh.instanceMatrix.needsUpdate = true;
-  if (pelletMesh.instanceColor) pelletMesh.instanceColor.needsUpdate = true;
+  pelletMesh.count = pn;
+  for (const at of [pelletMesh.instanceMatrix, pelletMesh.instanceColor]) { at.clearUpdateRanges(); at.addUpdateRange(0, pn * at.itemSize); at.needsUpdate = true; }
 
   // Bubbles rise and wobble, fading as they pop.
   const bp = state === 'paused' ? 0 : dt;
@@ -3355,7 +3420,7 @@ function draw(dt, alpha = 1) {
     _v.copy(p.ipos).normalize().applyQuaternion(_qi.copy(camera.quaternion).invert());
     const ahead = Math.max(0, -_v.z) * 0.8;
     const glow = { l: Math.max(0, -_v.x), r: Math.max(0, _v.x), t: Math.max(0, _v.y), b: Math.max(0, -_v.y) };
-    for (const k in glow) $(`glow-${k}`).style.opacity = Math.min(1, near * (glow[k] + ahead)).toFixed(3);
+    for (const k in glow) setStyle($(`glow-${k}`), 'opacity', Math.min(1, near * (glow[k] + ahead)).toFixed(2));
     // Above the water the waves stay audible, fading with height.
     const surfNear = world === 'ocean' && p.air && state === 'playing' ? THREE.MathUtils.clamp(1 - (p.ipos.length() - R) / 25, 0, 1) * 0.8 : near;
     const coreR = world === 'sky' || world === 'fantasy' ? SUN_R : world === 'cell' ? NUC_R : world === 'space' ? EARTH_R : 0;
@@ -3381,19 +3446,19 @@ function draw(dt, alpha = 1) {
 
   // Mouse aim ring.
   const aim = $('aim');
-  aim.style.opacity = state === 'playing' && mouseOn ? 0.8 : 0;
-  aim.style.left = `${(pointer.x + 1) / 2 * innerWidth}px`; aim.style.top = `${(1 - pointer.y) / 2 * innerHeight}px`;
+  setStyle(aim, 'opacity', state === 'playing' && mouseOn ? 0.8 : 0);
+  if (mouseOn) { setStyle(aim, 'left', `${Math.round((pointer.x + 1) / 2 * innerWidth)}px`); setStyle(aim, 'top', `${Math.round((1 - pointer.y) / 2 * innerHeight)}px`); }
 
   feedT -= dt;
-  if (feedT <= 0) $('feed').textContent = '';
+  if (feedT <= 0) setText($('feed'), '');
   if (!live || !p) return;
-  $('time').textContent = fmtTime(roundTime);
-  $('clock').textContent = `${Math.floor(clock / 60)}:${String(Math.floor(clock % 60)).padStart(2, '0')}`;
+  setText($('time'), fmtTime(roundTime));
+  setText($('clock'), `${Math.floor(clock / 60)}:${String(Math.floor(clock % 60)).padStart(2, '0')}`);
   boardT -= dt;
   if (boardT <= 0) {
     boardT = 0.25;
     const alive = snakes.filter(s => s.alive);
-    $('alive').textContent = alive.length;
+    setText($('alive'), alive.length);
     const top = alive.sort((a, b) => b.mass - a.mass);
     const rows = top.slice(0, 5).map((s, i) => `<div class="${s === p ? 'me' : ''}">${i + 1}. ${s.name} <span>${Math.floor(s.mass)}</span></div>`);
     if (p.alive && top.indexOf(p) >= 5) rows.push(`<div class="me">${top.indexOf(p) + 1}. You <span>${Math.floor(p.mass)}</span></div>`);
@@ -3500,7 +3565,7 @@ function frame() {
   _clicks.clear();
 
   if (typeof draw === 'function') draw(dt, _accumulator / STEP);
-  $('score').textContent = formatScore(score);
+  setText($('score'), formatScore(score));
   shake = Math.max(0, shake - dt);
   const shakeX = (Math.random() - 0.5) * shake, shakeY = (Math.random() - 0.5) * shake;
   camera.position.x += shakeX;
