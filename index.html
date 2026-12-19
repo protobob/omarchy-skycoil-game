@@ -91,7 +91,7 @@
     <tr><td class="key">A D / ← →</td><td>Turn left, right</td></tr>
     <tr><td class="key">Space / click</td><td>Boost (burns length)</td></tr>
     <tr><td class="key">Shift</td><td>Barrel roll: a quick sideways dodge</td></tr>
-    <tr><td class="key">The surface</td><td>Sun and Ocean: fly through it to leap out, then dive back in (boost first to leap higher). Sky: the Earth is solid, and the little sun in the middle burns. Fantasy: the land and all that stands on it is solid, and so is the sun</td></tr>
+    <tr><td class="key">The surface</td><td>Sun and Ocean: fly through it to leap out, then dive back in (boost first to leap higher). Sky: the Earth is solid, and the little sun in the middle burns. Cavern: the rock wall and its stalactites are solid. Fantasy: the land and all that stands on it is solid, and so is the sun</td></tr>
     <tr><td class="key">C</td><td>Over-the-head or first-person view</td></tr>
     <tr><td class="key">Gamepad</td><td>Left stick steer · A boost · LB/RB roll · Y camera · Back invert · Start pause</td></tr>
     <tr><td class="key">Esc / P</td><td>Pause, resume, back to all games</td></tr>
@@ -400,7 +400,7 @@ function groundAt(p) {
   return Math.max(h, fObj[fCellOf()]);
 }
 // The inside of the world's edge above p: the sphere, or in the Fantasy world the land.
-function wallR(p) { return world === 'fantasy' && fLand ? R * (1 - groundAt(p)) : R; }
+function wallR(p) { return world === 'fantasy' && fLand ? R * (1 - groundAt(p)) : world === 'cave' && caveWall ? R * (1 - caveH(p)) : R; }
 // What a dragon flew into at p.
 const F_WHY = { sea: 'plunged into the sea', volcano: 'flew into the volcano', mountain: 'hit a mountain', castle: 'crashed into a castle', tower: "hit a wizard's tower",
                 house: 'crashed into the village', tree: 'crashed into the trees', ground: 'crashed into the ground' };
@@ -894,6 +894,92 @@ function drawFantasy(dt) {
 }
 // How close the player is to the volcano's crater, 0 far .. 1 over it.
 function volcanoNear(p) { return fLand ? THREE.MathUtils.clamp(1 - _fa.copy(F.volcano).multiplyScalar((R ?? R_START) * 0.86).distanceTo(p.ipos) / 26, 0, 1) : 0; }
+// ---- the Cavern: pitch dark, lit only by the glow each snake carries on its head ----
+// The rock wall is lumpy, with stalactites hanging inward all round. Its shape is a table over latitude and
+// longitude, as fractions of the sky's radius inward; the mesh is built from it and crashes read it.
+const CAVE_BLACK = new THREE.Color().setRGB(0.0015, 0.0015, 0.002);
+const CW = 512, CH = 256, caveTab = new Float32Array(CW * CH);
+const caveP = { value: Array.from({ length: 12 }, () => new THREE.Vector3(0, 0, 1e4)) }, caveC = { value: Array.from({ length: 12 }, () => new THREE.Vector3()) };
+let caveWall = null;
+function buildCaveTable() {
+  let t = 2718;
+  const rnd = () => { t = (t + 0x6D2B79F5) | 0; let x = Math.imul(t ^ (t >>> 15), 1 | t); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+  for (let j = 0; j < CH; j++) {
+    const lat = ((j + 0.5) / CH - 0.5) * Math.PI;
+    for (let i = 0; i < CW; i++) {
+      const lon = ((i + 0.5) / CW) * Math.PI * 2 - Math.PI, x = Math.cos(lat) * Math.cos(lon), y = Math.sin(lat), z = Math.cos(lat) * Math.sin(lon);
+      const n = Math.sin(4.1 * x + 1.7 * y + 0.3) + Math.sin(3.3 * z - 2.1 * x + 0.8) + 0.6 * Math.sin(8.7 * y + 6.1 * z + 2.0) + 0.35 * Math.sin(17.3 * x - 13.1 * z + 11.0 * y);
+      caveTab[j * CW + i] = 0.03 + 0.012 * n;   // the wall, lumpy, a little inside the sky's edge
+    }
+  }
+  // Stalactites: narrow cones of rock hanging inward, some long, most short.
+  for (let k = 0; k < 280; k++) {
+    const lat0 = Math.asin(rnd() * 2 - 1), lon0 = rnd() * Math.PI * 2 - Math.PI, a = 0.035 + rnd() * 0.035, len = 0.04 + Math.pow(rnd(), 2) * 0.14;
+    const c0 = Math.cos(lat0), dj = Math.ceil(a / Math.PI * CH) + 1, di = Math.min(CW / 2, Math.ceil(a / Math.max(0.05, Math.cos(Math.min(Math.PI / 2 - 0.05, Math.abs(lat0) + a))) / (Math.PI * 2) * CW) + 1);
+    const j0 = Math.floor(((lat0 / Math.PI) + 0.5) * CH), i0 = Math.floor(((lon0 + Math.PI) / (Math.PI * 2)) * CW);
+    for (let j = Math.max(0, j0 - dj); j <= Math.min(CH - 1, j0 + dj); j++) {
+      const lat = ((j + 0.5) / CH - 0.5) * Math.PI;
+      for (let ii = i0 - di; ii <= i0 + di; ii++) {
+        const i = ((ii % CW) + CW) % CW, lon = ((i + 0.5) / CW) * Math.PI * 2 - Math.PI;
+        const ang = Math.acos(Math.min(1, Math.sin(lat) * Math.sin(lat0) + Math.cos(lat) * c0 * Math.cos(lon - lon0)));
+        if (ang < a) caveTab[j * CW + i] = Math.max(caveTab[j * CW + i], 0.03 + len * Math.pow(1 - ang / a, 1.6));
+      }
+    }
+  }
+}
+// How far in from the sky's edge the rock comes, as a fraction of the radius, in direction d (any length).
+function caveH(d) {
+  const l = Math.hypot(d.x, d.y, d.z) || 1, lat = Math.asin(THREE.MathUtils.clamp(d.y / l, -1, 1)), lon = Math.atan2(d.z, d.x);
+  const u = ((lon + Math.PI) / (Math.PI * 2)) * CW - 0.5, v = THREE.MathUtils.clamp(((lat / Math.PI) + 0.5) * CH - 0.5, 0, CH - 1.001);
+  const i = Math.floor(u), j = Math.floor(v), fu = u - i, fv = v - j, i0 = ((i % CW) + CW) % CW, i1 = (i0 + 1) % CW;
+  const a = caveTab[j * CW + i0] * (1 - fu) + caveTab[j * CW + i1] * fu, b = caveTab[(j + 1) * CW + i0] * (1 - fu) + caveTab[(j + 1) * CW + i1] * fu;
+  return a * (1 - fv) + b * fv;
+}
+function ensureCave() {
+  if (caveWall) return;
+  buildCaveTable();
+  const g = new THREE.IcosahedronGeometry(1, 72), pos = g.attributes.position, tone = new Float32Array(pos.count), v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    const h = caveH(v);
+    tone[i] = 0.5 + 0.3 * Math.sin(v.y * 23 + v.x * 7) * Math.sin(v.z * 19 - v.y * 5) + (h - 0.03) * 2.5;   // banded rock, paler on the stalactites
+    v.multiplyScalar(1 - h); pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  g.setAttribute('aTone', new THREE.BufferAttribute(tone, 1));
+  g.computeVertexNormals();
+  caveWall = new THREE.Mesh(g, new THREE.ShaderMaterial({
+    side: THREE.BackSide, fog: false,
+    uniforms: { uTime: { value: 0 }, uHeat: { value: 0 }, uDens: { value: 0 }, uP: caveP, uC: caveC },
+    vertexShader: `attribute float aTone; varying vec3 vW, vN; varying float vTone;
+      void main() { vTone = aTone; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = mat3(modelMatrix) * normal; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: `
+      uniform vec3 uP[12], uC[12]; uniform float uHeat; varying vec3 vW, vN; varying float vTone;
+      void main() {
+        vec3 n = -normalize(vN), L = vec3(0.0);
+        for (int i = 0; i < 12; i++) {
+          vec3 dv = uP[i] - vW; float d2 = dot(dv, dv);
+          float fall = 1.0 - d2 / 484.0; if (fall <= 0.0) continue;   // a glow reaches about 22 units
+          L += uC[i] * (0.25 + 0.75 * max(dot(n, dv * inversesqrt(d2 + 1e-4)), 0.0)) * fall * fall / (1.0 + d2 * 0.02);
+        }
+        vec3 rock = mix(vec3(0.13, 0.11, 0.1), vec3(0.3, 0.27, 0.24), clamp(vTone, 0.0, 1.0));
+        gl_FragColor = vec4(rock * (L * (1.0 + uHeat * 0.4) + 0.004), 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+  caveWall.frustumCulled = false; caveWall.visible = false; scene.add(caveWall);
+}
+// Each frame: every glow follows its snake's head, brighter on a boost; now and then water drips.
+function drawCave(dt) {
+  snakes.forEach((s, i) => {
+    if (i >= 12) return;
+    const C = caveC.value[i];
+    if (!s.alive) { C.set(0, 0, 0); return; }
+    caveP.value[i].copy(s.ipos).addScaledVector(s.fwd, s.r);
+    const c = palCols[s.c1], k = s.boost ? 2.2 : 1.6; C.set(c.r * k, c.g * k, c.b * k);
+    const h = heads[i]; if (h) h.userData.halo.material.color.copy(c).multiplyScalar(s.boost ? 0.6 : 0.4);
+  });
+  if (state === 'playing' && Math.random() < dt * 0.8) sound(2200 + Math.random() * 1800, 0.09, 'sine', 900, 0.02 + Math.random() * 0.02);
+}
 const SUN_DIR = new THREE.Vector3(0.4, 0.8, 0.3).normalize();   // where the Ocean's sun hangs
 scene.background = PLASMA.clone();
 scene.fog = new THREE.FogExp2(PLASMA, 0.02);
@@ -1197,6 +1283,7 @@ const WORLD_COLS = {
   sky: COLS.map(k => new THREE.Color(PALETTE[k])),
   space: COLS.map(k => new THREE.Color(PALETTE[k])),
   fantasy: COLS.map(k => new THREE.Color(PALETTE[k])),
+  cave: COLS.map(k => new THREE.Color(PALETTE[k])),
   cell: COLS.map(k => {   // greens, cyans and blues would melt into the teal, so they lighten
     const c = new THREE.Color(PALETTE[k]), hsl = c.getHSL({});
     if (hsl.h > 0.2 && hsl.h < 0.72) c.lerp(new THREE.Color(1, 1, 1), 0.35);
@@ -1221,12 +1308,15 @@ const WORLDS = {
   fantasy: { name: 'FANTASY', desc: 'ride dragons over castles, forests and a volcano', fog: FAIR, sky: '#b4bccc', ground: '#b4bccc', light: '#fff0d8', corona: [0.6, 0.8, 1], tint: [0.02, 0.03, 0.05],
           motesA: [1, 0.9, 0.55], motesB: [0.85, 1, 0.8], blobsA: [0.45, 0.55, 0.7], blobsB: [0.65, 0.7, 0.8], bubble: 0, moteSize: 0.24, glow: 'var(--green)',
           splash: [new THREE.Color(1, 0.7, 0.3), new THREE.Color(1, 1, 1)], wake: null, beat: 0.7, crash: true, dens: 0.008, amp: 0.15 },
+  cave: { name: 'CAVERN', desc: 'pitch dark: only the glow on your head lights the rock', fog: CAVE_BLACK, sky: '#000000', ground: '#000000', light: '#000000', corona: [0, 0, 0], tint: [0, 0, 0],
+          motesA: [0.05, 0.05, 0.06], motesB: [0.08, 0.08, 0.1], blobsA: [0, 0, 0], blobsB: [0.01, 0.01, 0.012], bubble: 0, moteSize: 0.2, glow: 'var(--magenta)',
+          splash: [new THREE.Color(0.6, 0.55, 0.5), new THREE.Color(1, 1, 1)], wake: null, beat: 1.35, crash: true, dens: 0.012, amp: 0.1 },
   cell: { name: 'CELL', desc: 'swim inside a living cell', fog: CYTO, sky: '#c8f0e6', ground: '#0a3038', light: '#e0fff6', corona: [0.3, 0.8, 0.7], tint: [0, 0.04, 0.035],
           motesA: [0.35, 0.85, 0.7], motesB: [0.8, 1, 0.9], blobsA: [0.12, 0.4, 0.36], blobsB: [0.3, 0.7, 0.6], bubble: 0, blobBubble: 1, moteSize: 0.3, glow: 'var(--green)',
           splash: [new THREE.Color(0.5, 1, 0.8), new THREE.Color(0.9, 1, 0.95)], wake: null, beat: 0.7, crash: true, dens: 0.034, amp: 0.6 },
 };
 WORLDS.sun.dens = WORLDS.ocean.dens = 0.02; WORLDS.sun.amp = WORLDS.ocean.amp = 1;
-const WORLD_ORDER = ['sun', 'ocean', 'sky', 'cell', 'space', 'fantasy'];
+const WORLD_ORDER = ['sun', 'ocean', 'sky', 'cell', 'space', 'fantasy', 'cave'];
 let world = WORLD_ORDER.includes(saved.get('world', 'sun')) ? saved.get('world', 'sun') : 'sun';
 const BUB_N = 1400, bPos = new Float32Array(BUB_N * 3), bVel = new Float32Array(BUB_N * 3), bSize = new Float32Array(BUB_N), bAlpha = new Float32Array(BUB_N), bLife = new Float32Array(BUB_N);
 let bNext = 0, bubbles, fish;
@@ -1278,6 +1368,14 @@ function mergeParts(parent, keep = []) {
     for (const e of list) parent.remove(e.o);
     parent.add(new THREE.Mesh(out, m));
   }
+}
+// A soft round glow, white, to be tinted.
+let _softGlow = null;
+function softGlow() {
+  if (_softGlow) return _softGlow;
+  const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.2, 'rgba(255,255,255,0.5)'); g.addColorStop(0.5, 'rgba(255,255,255,0.12)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 64, 64); return (_softGlow = new THREE.CanvasTexture(c));
 }
 // Spines along a dragon's back: one on every other segment, swept toward the tail.
 const SPIKE_L = new THREE.Matrix4().compose(new THREE.Vector3(0, 0.8, 0), new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.55, 0, 0)), new THREE.Vector3(0.26, 0.75, 0.26));
@@ -1984,7 +2082,24 @@ function build() {
       const co = new THREE.Mesh(flameGeo, breathCore); co.rotation.x = -Math.PI / 2; co.position.z = -0.6; co.scale.set(0.5, 0.46, 0.5); breath.add(co); }
     mergeParts(dragonGrp, skinned); mergeParts(rider);
     breath.visible = false; dragonGrp.add(breath); dragonGrp.visible = false;
-    grp.add(wingGrp, finGrp, pegGrp, rocketGrp, dragonGrp);
+    // Bat parts for the Cavern: leathery wings, pointed ears, and the glow that rides on the head.
+    const batGrp = new THREE.Group(), bwings = [], batMem = sunSkin(new THREE.MeshStandardMaterial({ roughness: 0.8, side: THREE.DoubleSide }));
+    for (const sx of [-1, 1]) {
+      const hinge = new THREE.Group(); hinge.position.set(sx * 0.5, 0.3, 0.9); hinge.scale.setScalar(0.62); hinge.userData.side = sx;
+      const wing = WINGS[sx];
+      hinge.add(new THREE.Mesh(wing.g, batMem));
+      for (const [a, b, r] of wing.bones) {
+        const bone = new THREE.Mesh(boneGeo, mat), d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        bone.position.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2); bone.quaternion.setFromUnitVectors(AX_Y, d.clone().normalize()); bone.scale.set(r, d.length(), r);
+        hinge.add(bone);
+      }
+      mergeParts(hinge); batGrp.add(hinge); bwings.push(hinge);
+      part(hornGeo, mat2, sx * 0.42, 0.6, 0.1, 0.22, 0.6, 0.12, -0.3, 0, -sx * 0.4, batGrp);   // ears
+    }
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: softGlow(), blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+    halo.scale.setScalar(3.2); halo.position.set(0, 0.1, -0.9); batGrp.add(halo);
+    grp.add(wingGrp, finGrp, pegGrp, rocketGrp, dragonGrp, batGrp);
+    Object.assign(grp.userData, { batGrp, bwings, batMem, halo });
     Object.assign(grp.userData, { dragonGrp, dwings, rider, cape, breath, cloth, cloth2, memMat, glow });
     grp.userData.rocketGrp = rocketGrp;
     grp.userData.pegs = pegs; grp.userData.pegGrp = pegGrp;
@@ -2172,10 +2287,10 @@ function build() {
 // Snake skin in the sun: a dark sunspot core with a rim glowing in the snake's own colour, so the
 // outline reads against the bright plasma. Colour above 1 (the travelling pulses) glows outright.
 // In the Ocean the skin is wet instead: a soft sheen at the edges and sunlight caustics rippling over it.
-const skinOcean = { value: 0 }, skinSky = { value: 0 }, skinCell = { value: 0 }, skinSpace = { value: 0 }, skinFantasy = { value: 0 };
+const skinOcean = { value: 0 }, skinSky = { value: 0 }, skinCell = { value: 0 }, skinSpace = { value: 0 }, skinFantasy = { value: 0 }, skinCave = { value: 0 };
 function sunSkin(mat) {
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uOcean = skinOcean; sh.uniforms.uSky = skinSky; sh.uniforms.uCell = skinCell; sh.uniforms.uSpace = skinSpace; sh.uniforms.uFantasy = skinFantasy; sh.uniforms.uSkinT = plasmaTime;
+    sh.uniforms.uOcean = skinOcean; sh.uniforms.uSky = skinSky; sh.uniforms.uCell = skinCell; sh.uniforms.uSpace = skinSpace; sh.uniforms.uFantasy = skinFantasy; sh.uniforms.uCave = skinCave; sh.uniforms.uCaveP = caveP; sh.uniforms.uCaveC = caveC; sh.uniforms.uSkinT = plasmaTime;
     sh.vertexShader = 'varying vec3 vSkinW, vSkinL;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
       vSkinL = position;
       vec4 skinW = vec4(transformed, 1.0);
@@ -2183,7 +2298,7 @@ function sunSkin(mat) {
         skinW = instanceMatrix * skinW;
       #endif
       vSkinW = (modelMatrix * skinW).xyz;`);
-    sh.fragmentShader = 'uniform float uOcean, uSky, uCell, uSpace, uFantasy, uSkinT; varying vec3 vSkinW, vSkinL;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
+    sh.fragmentShader = 'uniform float uOcean, uSky, uCell, uSpace, uFantasy, uCave, uSkinT; uniform vec3 uCaveP[12], uCaveC[12]; varying vec3 vSkinW, vSkinL;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
       float rim = pow(1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0), 2.2);
       vec3 skin = min(diffuseColor.rgb, vec3(1.0)), hot = diffuseColor.rgb - skin;
       if (uOcean > 0.5) {
@@ -2201,6 +2316,11 @@ function sunSkin(mat) {
         float rivet = smoothstep(0.35, 0.0, length(vec2(fract(a * 6.0) - 0.5, (abs(p.z) - 0.42) * 8.0)));
         vec3 base = outgoingLight / max(skin, vec3(0.05));
         outgoingLight = paint * clamp(base, 0.0, 1.6) * (1.0 - 0.45 * clamp(seam, 0.0, 1.0)) + vec3(0.06) * rivet + vec3(0.6, 0.7, 1.0) * pow(rim, 3.0) * 0.25;
+      } else if (uCave > 0.5) {
+        // In the dark only the glows light a snake: its own, bright at the head and fading down the body, and any near it.
+        vec3 L = vec3(0.0);
+        for (int i = 0; i < 12; i++) { vec3 dv = uCaveP[i] - vSkinW; float d2 = dot(dv, dv), fall = max(0.0, 1.0 - d2 / 400.0); L += uCaveC[i] * fall * fall / (1.0 + d2 * 0.05); }
+        outgoingLight = skin * (L * (0.55 + 0.45 * rim) + 0.006) + hot;
       } else if (uFantasy > 0.5) {
         // Dragon scales: rows of small overlapping plates with dark edges, and a pale ribbed belly.
         vec3 p = normalize(vSkinL);
@@ -2341,6 +2461,7 @@ function spawnFieldPellet() {
     _v.multiplyScalar(R * 0.94);
     if (world === 'sky' && _v.length() < SUN_R + 2) continue;
     if (world === 'fantasy' && (_v.length() < SUN_R + 2 || _v.length() > wallR(_v) - 1.5)) continue;
+    if (world === 'cave' && _v.length() > wallR(_v) - 1.5) continue;
     if (world === 'cell' && (_v.length() < NUC_R + 2 || mitoHit(_v, 1.5))) continue;
     if (world === 'space' && (_v.length() < EARTH_R + 2 || planetHit(_v, 2))) continue;
     addPellet(_v.x, _v.y, _v.z, 1, Math.floor(random() * 8));
@@ -2378,6 +2499,7 @@ function reset() {
     const m2 = heads[i].userData.mat2; m2.color.copy(palCols[s.c2]); m2.emissive.copy(palCols[s.c2]);
     const u = heads[i].userData;   // the rider's colours, and the wings' darker membrane
     u.cloth.color.copy(palCols[s.c1]); u.cloth2.color.copy(palCols[s.c2]).multiplyScalar(0.8); u.glow.color.copy(palCols[s.c1]).multiplyScalar(2.2);
+    u.batMem.color.copy(palCols[s.c2]).multiplyScalar(0.4);
     u.memMat.color.copy(palCols[s.c2]).multiplyScalar(0.5); u.memMat.emissive.copy(palCols[s.c2]).multiplyScalar(0.06);
   }
 }
@@ -2457,15 +2579,19 @@ function applyWorld(w) {
   if (!FIXED_SEED) saved.set('world', w);
   skyShell.visible = w === 'sun'; seaShell.visible = w === 'ocean'; earthShell.visible = cloudShell.visible = puffs.visible = w === 'sky'; sunBall.visible = w === 'sky' || w === 'fantasy';
   if (w === 'fantasy') ensureFantasy();
+  if (w === 'cave') ensureCave();
+  if (caveWall) caveWall.visible = w === 'cave';
+  pelletMesh.material.color.setScalar(w === 'cave' ? 0.1 : 1);   // in the dark the orbs are faint specks
   if (fLand) fLand.visible = w === 'fantasy';
   spikeMesh.visible = w === 'fantasy'; eyeWhite.color.set(w === 'fantasy' ? '#e8a020' : '#ffffff');
+  eyeWhite.emissive.set(w === 'cave' ? '#ffb030' : '#000000');   // in the dark, eyes that shine
   for (const m of planetMeshes) m.visible = w === 'space';
   spaceShell.visible = earthGlobe.visible = earthAir.visible = moon.visible = asteroids.visible = sats.visible = w === 'space';
   cellShell.visible = nucleus.visible = strandMesh.visible = rungMesh.visible = w === 'cell'; for (const m of mitoMeshes) m.visible = w === 'cell';
   scene.fog.color.copy(W.fog);
   hemi.color.set(W.sky); hemi.groundColor.set(W.ground); sun.color.set(W.light);
   // Inside the Fantasy world's land, every way is up: light comes mostly from the little sun in the middle.
-  sun.userData.i ??= sun.intensity; sun.intensity = sun.userData.i * (w === 'fantasy' ? 0.35 : 1); sunLight.intensity = w === 'fantasy' ? 1.8 : 0.9;
+  sun.userData.i ??= sun.intensity; sun.intensity = sun.userData.i * (w === 'fantasy' ? 0.35 : 1); sunLight.intensity = w === 'fantasy' ? 1.8 : w === 'cave' ? 0 : 0.9;
   corona.material.uniforms.uCol.value.setRGB(...W.corona);
   heatPass.uniforms.uTint.value.set(...W.tint);
   for (const [pts, A, B] of [[dust, W.motesA, W.motesB], [blobs, W.blobsA, W.blobsB]]) {
@@ -2474,11 +2600,11 @@ function applyWorld(w) {
   blobs.material.uniforms.uBubble.value = W.blobBubble ?? W.bubble;
   dust.material.uniforms.uSize.value = W.moteSize;
   WORLD_COLS[w].forEach((c, i) => { palCols[i].copy(c); palCss[i] = '#' + c.getHexString(); });
-  skinOcean.value = w === 'ocean' ? 1 : 0; skinSky.value = w === 'sky' ? 1 : 0; skinCell.value = w === 'cell' ? 1 : 0; skinSpace.value = w === 'space' ? 1 : 0; skinFantasy.value = w === 'fantasy' ? 1 : 0;
+  skinOcean.value = w === 'ocean' ? 1 : 0; skinSky.value = w === 'sky' ? 1 : 0; skinCell.value = w === 'cell' ? 1 : 0; skinSpace.value = w === 'space' ? 1 : 0; skinFantasy.value = w === 'fantasy' ? 1 : 0; skinCave.value = w === 'cave' ? 1 : 0;
   blobs.material.uniforms.uWisp.value = w === 'sky' ? 1 : 0;
   for (const h of heads) {
     // Only this world's parts stay on the head: the rest come off, so no time goes on placing them every frame.
-    for (const [ww, k] of [['sun', 'wingGrp'], ['ocean', 'finGrp'], ['sky', 'pegGrp'], ['space', 'rocketGrp'], ['fantasy', 'dragonGrp']]) {
+    for (const [ww, k] of [['sun', 'wingGrp'], ['ocean', 'finGrp'], ['sky', 'pegGrp'], ['space', 'rocketGrp'], ['fantasy', 'dragonGrp'], ['cave', 'batGrp']]) {
       const g = h.userData[k], on = w === ww; g.visible = on; if (on) h.add(g); else h.remove(g);
     }
     for (const m of [h.userData.mat, h.userData.mat2]) { m.userData.glow ??= m.emissiveIntensity; m.emissiveIntensity = w === 'ocean' ? m.userData.glow * 0.25 : m.userData.glow; }
@@ -2529,7 +2655,7 @@ function kill(s, by, why) {
   const near = player.pos.distanceTo(s.pos);
   if (s === player) { shake = 0.8; noise(0.8, 0.35, 500); sound(220, 0.6, 'sawtooth', 50, 0.12); }
   else if (by === player) { shake = 0.35; noise(0.4, 0.25, 900); sound(523, 0.12, 'square', 784, 0.1); setTimeout(() => sound(784, 0.2, 'square', 1046, 0.1), 90); feed(`You took down ${s.name}`); }
-  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why.startsWith('land:') ? `${s.name} ${F_WHY[why.slice(5)]}` : why === 'edge' ? `${s.name} ${world === 'cell' ? 'hit the cell wall' : world === 'space' ? 'hit an asteroid' : 'crashed into the Earth'}` : why === 'earth' ? `${s.name} burned up over the Earth` : PLANETS.some(b => b.id === why) ? `${s.name} crashed into ${PLANETS.find(b => b.id === why).name}` : why === 'sun' ? `${s.name} flew into the sun` : why === 'nucleus' ? `${s.name} hit the nucleus` : why === 'mito' ? `${s.name} hit a mitochondrion` : `${by ? by.name : '?'} took down ${s.name}`); }
+  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why.startsWith('land:') ? `${s.name} ${F_WHY[why.slice(5)]}` : why === 'edge' ? `${s.name} ${world === 'cell' ? 'hit the cell wall' : world === 'space' ? 'hit an asteroid' : world === 'cave' ? 'hit the cave wall' : 'crashed into the Earth'}` : why === 'earth' ? `${s.name} burned up over the Earth` : PLANETS.some(b => b.id === why) ? `${s.name} crashed into ${PLANETS.find(b => b.id === why).name}` : why === 'sun' ? `${s.name} flew into the sun` : why === 'nucleus' ? `${s.name} hit the nucleus` : why === 'mito' ? `${s.name} hit a mitochondrion` : `${by ? by.name : '?'} took down ${s.name}`); }
   s.killer = by ? by.name : why;
   heads[s.id].userData.breath.visible = false; s.fire = 0;
 }
@@ -2854,7 +2980,7 @@ function update(dt) {
 
   // Keep the sky stocked, and let the closing edge swallow what it passes.
   if (stepN % 6 === 0) {
-    const land = world === 'fantasy', low = (R * 0.75) ** 2;
+    const land = world === 'fantasy' || world === 'cave', low = (R * 0.75) ** 2;
     for (let k = 0; k < PELLET_CAP; k++) {
       if (!pA[k]) continue;
       const d2 = pX[k] * pX[k] + pY[k] * pY[k] + pZ[k] * pZ[k];
@@ -2869,7 +2995,7 @@ function update(dt) {
   const alive = snakes.filter(s => s.alive);
   if (!player.alive) {
     const place = alive.length + 1;
-    return finish(false, { title: 'SHOT DOWN', detail: `${String(player.killer).startsWith('land:') ? 'You ' + F_WHY[player.killer.slice(5)] : player.killer === 'edge' ? (world === 'cell' ? 'You hit the cell wall' : world === 'space' ? 'You hit an asteroid' : 'You crashed into the Earth') : player.killer === 'earth' ? 'You burned up over the Earth' : PLANETS.some(b => b.id === player.killer) ? `You crashed into ${PLANETS.find(b => b.id === player.killer).name}` : player.killer === 'sun' ? 'You flew into the sun' : player.killer === 'nucleus' ? 'You hit the nucleus' : player.killer === 'mito' ? 'You hit a mitochondrion' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
+    return finish(false, { title: 'SHOT DOWN', detail: `${String(player.killer).startsWith('land:') ? 'You ' + F_WHY[player.killer.slice(5)] : player.killer === 'edge' ? (world === 'cell' ? 'You hit the cell wall' : world === 'space' ? 'You hit an asteroid' : world === 'cave' ? 'You hit the cave wall' : 'You crashed into the Earth') : player.killer === 'earth' ? 'You burned up over the Earth' : PLANETS.some(b => b.id === player.killer) ? `You crashed into ${PLANETS.find(b => b.id === player.killer).name}` : player.killer === 'sun' ? 'You flew into the sun' : player.killer === 'nucleus' ? 'You hit the nucleus' : player.killer === 'mito' ? 'You hit a mitochondrion' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
   }
   if (alive.length === 1) { score = player.mass; return finish(true, { clear: true, title: world === 'fantasy' ? 'LAST DRAGON FLYING' : 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
   if (clock <= 0) {
@@ -3044,11 +3170,11 @@ function updateAmbience(p, edgeNear, dt, sunNear = 0, volNear = 0) {
   amb.surfGain.gain.setTargetAtTime(on && ocean ? edgeNear * 0.55 : 0, t, 0.15);
   const boosting = on && p.boost;
   amb.windGain.gain.setTargetAtTime(boosting && !space && !fantasy ? 0.16 : 0, t, boosting ? 0.06 : 0.25);
-  const inSpace = space && (state === 'playing' || state === 'paused') && !ambMuted;
+  const inSpace = (space || world === 'cave') && (state === 'playing' || state === 'paused') && !ambMuted;
   amb.voidGain.gain.setTargetAtTime(inSpace ? 0.07 : 0, t, 0.6);
   amb.roarGain.gain.setTargetAtTime(on && (space || fantasy) ? (boosting ? (space ? 0.5 : 0.4) : space ? 0.05 : 0) : 0, t, boosting ? 0.05 : 0.3);
   amb.roarLp.frequency.setTargetAtTime(boosting ? 900 : 350, t, 0.15);
-  amb.rubbleGain.gain.setTargetAtTime(on && space ? edgeNear * 0.8 : 0, t, 0.15);
+  amb.rubbleGain.gain.setTargetAtTime(on && (space || world === 'cave') ? edgeNear * 0.8 : 0, t, 0.15);
   amb.earthGain.gain.setTargetAtTime(on && space ? sunNear * 0.9 : on && fantasy ? volNear * 0.9 : 0, t, 0.2);
   amb.earthLp.frequency.setTargetAtTime(110 + (fantasy ? volNear : sunNear) * 120, t, 0.3);
   amb.windBp.frequency.setTargetAtTime(boosting ? 1500 : 500, t, 0.3);
@@ -3209,6 +3335,7 @@ function draw(dt, alpha = 1) {
     s.flapCos = Math.cos(s.flapPh);
     for (const w of h.userData.wings) w.rotation.z = w.userData.side * (0.15 + (s.boost ? 0.65 : 0.45) * beat);
     for (const w of h.userData.pegs) w.rotation.z = w.userData.side * (0.1 + (s.boost ? 0.8 : 0.6) * beat);
+    for (const w of h.userData.bwings) { w.rotation.z = w.userData.side * (0.1 + (s.boost ? 0.9 : 0.7) * beat); w.rotation.y = w.userData.side * 0.2 * Math.cos(s.flapPh); }
     if (dragon) {
       const u = h.userData;
       for (const w of u.dwings) { w.rotation.z = w.userData.side * (0.05 + (s.boost ? 0.75 : 0.55) * beat); w.rotation.y = w.userData.side * 0.15 * Math.cos(s.flapPh); }
@@ -3263,6 +3390,7 @@ function draw(dt, alpha = 1) {
     }
   }
   if (dragon && fLand) drawFantasy(dt);
+  if (world === 'cave' && caveWall) drawCave(dt);
   breathMat.uniforms.uTime.value = breathCore.uniforms.uTime.value = tNow;
   spikeMesh.count = sn;
   if (sn) { spikeMesh.instanceMatrix.needsUpdate = true; spikeMesh.instanceColor.needsUpdate = true; }
@@ -3377,7 +3505,7 @@ function draw(dt, alpha = 1) {
   sparks.geometry.attributes.color.needsUpdate = true;
 
   // The edge of the sky glows brighter as you near it.
-  const shell = world === 'sun' ? skyShell : world === 'ocean' ? seaShell : world === 'sky' ? earthShell : world === 'space' ? spaceShell : world === 'fantasy' ? fTerrain : cellShell;
+  const shell = world === 'sun' ? skyShell : world === 'ocean' ? seaShell : world === 'sky' ? earthShell : world === 'space' ? spaceShell : world === 'fantasy' ? fTerrain : world === 'cave' ? caveWall : cellShell;
   if (world !== 'fantasy') shell.scale.setScalar(R ?? R_START);
   if (world === 'sky') { cloudShell.scale.setScalar(R ?? R_START); cloudAngle.value = tNow * 0.006; puffs.rotation.y = tNow * 0.01; }
   const edge = player ? wallR(player.pos) - player.pos.length() : 99;
