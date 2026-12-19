@@ -62,7 +62,7 @@
   <p>Last snake flying wins, or the longest when the sky closes in.</p>
   <p><span class="key">Mouse</span> or <span class="key">WASD</span> to steer · <span class="key">Space</span> or <span class="key">click</span> to boost · <span class="key">Shift</span> barrel roll · <span class="key">C</span> camera</p>
   <p>World: <span class="key">↑</span> <span class="key" id="world-pick">SUN</span> <span class="key">↓</span> <span class="dim" id="world-desc"></span></p>
-  <p>Press <span class="key">Space</span> to fly</p>
+  <p id="fly-line">Press <span class="key">Space</span> to fly</p>
   <p class="dim">? for all controls</p>
 </div></div>
 
@@ -1321,8 +1321,12 @@ const WORLDS = {
           splash: [new THREE.Color(0.5, 1, 0.8), new THREE.Color(0.9, 1, 0.95)], wake: null, beat: 0.7, crash: true, dens: 0.034, amp: 0.6 },
 };
 WORLDS.sun.dens = WORLDS.ocean.dens = 0.02; WORLDS.sun.amp = WORLDS.ocean.amp = 1;
-const WORLD_ORDER = ['sun', 'ocean', 'sky', 'cell', 'space', 'fantasy', 'cave'];
-let world = WORLD_ORDER.includes(saved.get('world', 'sun')) ? saved.get('world', 'sun') : 'sun';
+const WORLD_ORDER = ['ocean', 'sun', 'sky', 'cell', 'space', 'fantasy', 'cave'];
+// The worlds open one at a time: win a round in the newest open world to open the next.
+// (A test run with a fixed seed has them all open, and saves nothing.)
+let unlocked = FIXED_SEED ? WORLD_ORDER.length : THREE.MathUtils.clamp(saved.get('unlocked', 1), 1, WORLD_ORDER.length);
+const isOpen = w => WORLD_ORDER.indexOf(w) < unlocked;
+let world = isOpen(saved.get('world', 'ocean')) ? saved.get('world', 'ocean') : 'ocean';
 const BUB_N = 1400, bPos = new Float32Array(BUB_N * 3), bVel = new Float32Array(BUB_N * 3), bSize = new Float32Array(BUB_N), bAlpha = new Float32Array(BUB_N), bLife = new Float32Array(BUB_N);
 let bNext = 0, bubbles, fish;
 const astData = [], satData = [], boosters = [];
@@ -2615,7 +2619,10 @@ function applyWorld(w) {
     for (const m of [h.userData.mat, h.userData.mat2]) { m.userData.glow ??= m.emissiveIntensity; m.emissiveIntensity = w === 'ocean' ? m.userData.glow * 0.25 : m.userData.glow; }
   }
   for (const g of document.querySelectorAll('.glow')) g.style.setProperty('--g', `color-mix(in srgb, ${W.glow} 70%, transparent)`);
-  $('world-pick').textContent = W.name; $('world-desc').textContent = W.desc;
+  const open = isOpen(w), prev = WORLDS[WORLD_ORDER[WORLD_ORDER.indexOf(w) - 1]];
+  $('world-pick').textContent = open ? W.name : `${W.name} (locked)`;
+  $('world-desc').textContent = open ? W.desc : `win a round in ${prev.name} to open it`;
+  $('fly-line').classList.toggle('hide', !open);
 }
 function setWorld(w) { applyWorld(w); setMode(mode); }
 
@@ -3027,6 +3034,12 @@ function setMode(m) {
 function finish(won, opts) {
   if (opts.clear) opts.detail += ` · cleared in ${fmtTime(roundTime)}`;
   endRound(won, opts); saved.set(bestKey(mode), best);
+  const i = WORLD_ORDER.indexOf(world);
+  if (won && i === unlocked - 1 && unlocked < WORLD_ORDER.length) {
+    unlocked++; if (!FIXED_SEED) saved.set('unlocked', unlocked);
+    $('over-best').textContent = [$('over-best').textContent, `${WORLDS[WORLD_ORDER[i + 1]].name} is open!`].filter(Boolean).join(' · ');
+    sound(660, 0.25, 'triangle', 1320, 0.08);
+  }
   if (opts.clear && (bestTime === null || roundTime < bestTime)) {
     bestTime = roundTime; saved.set(bestKey(mode) + '-clear', bestTime); $('best-time').textContent = fmtTime(bestTime);
     $('over-best').textContent = [$('over-best').textContent, 'Fastest clear!'].filter(Boolean).join(' · ');
@@ -3648,6 +3661,7 @@ function toTitle() {
 }
 
 function startRound() {
+  if (!isOpen(world)) { sound(160, 0.18, 'square', 110, 0.06); return; }   // a locked world can be looked at, not flown
   reset();
   _stepPressed.clear();               // the key that started the round is not its first move
   _stepClicks.clear();
