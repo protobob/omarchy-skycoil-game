@@ -15,6 +15,7 @@
   #feed { font-size: 15px; margin-top: 6px; min-height: 18px; }
   #board { font-size: 15px; text-align: right; line-height: 1.45; min-width: 190px; }
   #board .me { color: var(--accent); }
+  #fps { position: fixed; left: 20px; bottom: 16px; padding: 3px 9px; border-radius: 8px; font-size: 14px; pointer-events: none; background: color-mix(in srgb, var(--background) 62%, transparent); }
   #radar { position: fixed; right: 18px; bottom: 18px; width: 190px; height: 190px; pointer-events: none; }
   .glow { position: fixed; pointer-events: none; opacity: 0; --g: color-mix(in srgb, var(--yellow) 70%, transparent); }   /* the surface is near: a breach is coming */
   #glow-l { left: 0; top: 0; bottom: 0; width: 24vw; background: linear-gradient(to right, var(--g), transparent); }
@@ -46,10 +47,11 @@
 </head>
 <body>
 <div id="hud">
-  <div><div><span class="big" id="score">0</span> <span class="dim">LENGTH</span></div><div class="dim">BEST <span id="best">—</span></div><div id="feed"></div></div>
+  <div><div><span class="big" id="score">0</span> <span class="dim">LENGTH</span></div><div class="dim">BEST <span id="best">—</span></div><div class="dim">TIME <span id="time">0:00</span> · BEST <span id="best-time">—</span></div><div id="feed"></div></div>
   <div id="top"><span id="mode-name">FEAST</span> · <span id="clock">4:00</span> · <span id="alive">12</span> ALIVE</div>
   <div id="board"></div>
 </div>
+<div id="fps" class="dim"></div>
 <canvas id="radar" width="380" height="380"></canvas>
 <div id="glow-l" class="glow"></div><div id="glow-r" class="glow"></div><div id="glow-t" class="glow"></div><div id="glow-b" class="glow"></div>
 <div id="reticle"></div><div id="aim"></div>
@@ -1113,6 +1115,9 @@ const GRAV = 24;   // pulls a snake that leaps out of the sun back down
 const CRUISE = 12, BOOST = 22, TURN = 1.8, PATH_D = 0.25, PATH_N = 8192, MAX_SEGS = 480;
 const MODES = { feast: { name: 'FEAST', desc: 'eat the orbs to grow' }, growth: { name: 'GROWTH', desc: 'no food: everyone grows fast on their own, takedowns steal length' } };
 const GROW_RATE = 8;
+// Time in the air is a second score: how long you last each round, with a best for each world and mode.
+let roundTime = 0, bestTime = null;
+const fmtTime = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 const BOT_NAMES = ['Zephyr', 'Kite', 'Cirrus', 'Nimbus', 'Gale', 'Vortex', 'Stratus', 'Squall', 'Drift', 'Halo', 'Sirocco', 'Jet', 'Mistral', 'Updraft', 'Tempest', 'Aurora'];
 const DRAGON_NAMES = ['Ashwing', 'Cinder', 'Thornscale', 'Vexra', 'Morrow', 'Galdric', 'Briar', 'Sable', 'Ironhide', 'Wyrmwood', 'Fennick', 'Ysolde', 'Emberly', 'Kestrel', 'Hollowfang', 'Quillon'];
 const COLS = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'orange', 'accent'];
@@ -2289,7 +2294,7 @@ function spawnFieldPellet() {
 
 // ---- the round ----
 function reset() {
-  R = R_START; clock = MATCH_TIME; endTimer = -1; stepN = 0;
+  R = R_START; clock = MATCH_TIME; endTimer = -1; stepN = 0; roundTime = 0;
   pA.fill(0); pFieldCount = 0; addPellet.next = 0;
   const names = (world === 'fantasy' ? DRAGON_NAMES : BOT_NAMES).slice();
   for (let i = names.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [names[i], names[j]] = [names[j], names[i]]; }
@@ -2639,6 +2644,7 @@ function steerToward(s, dir) {
 function update(dt) {
   stepN++;
   clock = Math.max(0, clock - dt);
+  if (player.alive) roundTime += dt;
   R = R_END + (R_START - R_END) * (clock / MATCH_TIME);
   if (world === 'cell') moveMitos(MATCH_TIME - clock);
   if (world === 'space') moveMoon(MATCH_TIME - clock);
@@ -2821,10 +2827,19 @@ function setMode(m) {
   mode = m; if (!FIXED_SEED) saved.set('mode', m);
   best = saved.get(bestKey(m), m === 'feast' && world === 'sun' ? saved.get('best', null) : null);
   $('best').textContent = best === null ? '—' : formatScore(best);
+  bestTime = saved.get(bestKey(m) + '-time', null);
+  $('best-time').textContent = bestTime === null ? '—' : fmtTime(bestTime);
   if (state === 'title' && snakes.length) reset();   // the sky behind the title shows the mode
   $('mode-pick').textContent = MODES[m].name; $('mode-desc').textContent = MODES[m].desc; $('mode-name').textContent = MODES[m].name;
 }
-function finish(won, opts) { endRound(won, opts); saved.set(bestKey(mode), best); }
+function finish(won, opts) {
+  opts.detail += ` · ${fmtTime(roundTime)} in the air`;
+  endRound(won, opts); saved.set(bestKey(mode), best);
+  if (roundTime > (bestTime ?? 0)) {
+    bestTime = roundTime; saved.set(bestKey(mode) + '-time', bestTime); $('best-time').textContent = fmtTime(bestTime);
+    $('over-best').textContent = [$('over-best').textContent, 'New best time!'].filter(Boolean).join(' · ');
+  }
+}
 // Each world keeps its own bests; the Sun keeps the keys it had before there were worlds.
 const bestKey = m => world === 'sun' ? `best-${m}` : `best-${world}-${m}`;
 const ord = n => (n % 100 >= 11 && n % 100 <= 13) ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th';
@@ -2997,6 +3012,9 @@ function pollPad() {
 let boardT = 0, tNow = 0;
 function draw(dt, alpha = 1) {
   pollPad();
+  // Frames per second, counted over half a second at a time.
+  const now = performance.now(); draw.fpsN = (draw.fpsN ?? 0) + 1; draw.fpsT ??= now;
+  if (now - draw.fpsT >= 500) { $('fps').textContent = `${Math.round(draw.fpsN * 1000 / (now - draw.fpsT))} FPS`; draw.fpsN = 0; draw.fpsT = now; }
   tNow += dt;
   const live = state === 'playing' || state === 'over' || state === 'won';
   document.body.classList.toggle('playing', state === 'playing');
@@ -3369,6 +3387,7 @@ function draw(dt, alpha = 1) {
   feedT -= dt;
   if (feedT <= 0) $('feed').textContent = '';
   if (!live || !p) return;
+  $('time').textContent = fmtTime(roundTime);
   $('clock').textContent = `${Math.floor(clock / 60)}:${String(Math.floor(clock % 60)).padStart(2, '0')}`;
   boardT -= dt;
   if (boardT <= 0) {
