@@ -1069,6 +1069,12 @@ let _audio = null, _muted = saved.get('muted', false);
 // The soundtrack: Dancing Water, looping quietly under everything. It follows mute and stops while the window is hidden.
 const music = new Audio('music.ogg');
 music.loop = true; music.volume = 0.18; music.muted = _muted;
+// The track opens with 5 seconds of silence and closes with 3.5: skip both, so it starts at once and
+// loops without a long gap (and comes round again even if the browser's own looping lets it stop).
+const MUSIC_IN = 4.9, MUSIC_OUT = 199.8;
+music.addEventListener('loadedmetadata', () => { if (music.currentTime < MUSIC_IN) music.currentTime = MUSIC_IN; });
+music.addEventListener('timeupdate', () => { if (music.currentTime >= MUSIC_OUT || music.currentTime < MUSIC_IN - 0.5) music.currentTime = MUSIC_IN; });
+music.addEventListener('ended', () => { music.currentTime = MUSIC_IN; music.play().catch(() => {}); });
 function _unlockSound() {
   try { _audio ??= new AudioContext(); _audio.resume(); } catch {}
   if (music.paused && !document.hidden) music.play().catch(() => {});
