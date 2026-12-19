@@ -179,7 +179,7 @@ const scene = new THREE.Scene();
 // Inside the sun: the air itself is glowing plasma, so distance fades everything into a deep orange.
 const PLASMA = new THREE.Color().setRGB(0.26, 0.06, 0.012), WATER = new THREE.Color().setRGB(0.012, 0.075, 0.11), DAY = new THREE.Color().setRGB(0.22, 0.4, 0.62), DAWN = new THREE.Color().setRGB(0.72, 0.46, 0.38);
 const SUN_R = 3.2;   // the Sky world's little sun, burning at the centre
-const CYTO = new THREE.Color().setRGB(0.008, 0.035, 0.04);   // the Cell world's cytoplasm
+const CYTO = new THREE.Color().setRGB(0.006, 0.024, 0.026);   // the Cell world's cytoplasm
 const NUC_R = 6, MITO_N = 8, MITO_R = 1.15, MITO_H = 1.6;     // nucleus radius; mitochondria count, radius, half-length
 const mitos = [];
 // A mitochondrion is a capsule: how far is p from its core segment?
@@ -424,7 +424,7 @@ const pX = new Float32Array(PELLET_CAP), pY = new Float32Array(PELLET_CAP), pZ =
 let pFieldCount = 0;
 
 // ---- meshes ----
-let cellShell, nucleus, strandMesh, rungMesh, seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null;
+let proteins, cellShell, nucleus, strandMesh, rungMesh, seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null;
 const plasmaTime = { value: 0 }, plasmaScale = { value: 400 }, heatAmp = { value: 1 };
 // Snake and food colours, kept apart from the sun's orange: warm hues burn white-hot instead
 // (yellow to cream, orange to near white), red turns rose, and the cool ones stay as they are.
@@ -463,7 +463,7 @@ const WORLDS = {
          splash: [new THREE.Color(1, 1, 1), new THREE.Color(1, 0.9, 0.8)], wake: null, beat: 0.85, crash: true, dens: 0.009, amp: 0.25 },
   cell: { name: 'CELL', desc: 'swim inside a living cell', fog: CYTO, sky: '#c8f0e6', ground: '#0a3038', light: '#e0fff6', corona: [0.3, 0.8, 0.7], tint: [0, 0.04, 0.035],
           motesA: [0.35, 0.85, 0.7], motesB: [0.8, 1, 0.9], blobsA: [0.12, 0.4, 0.36], blobsB: [0.3, 0.7, 0.6], bubble: 0, blobBubble: 1, moteSize: 0.3, glow: 'var(--green)',
-          splash: [new THREE.Color(0.5, 1, 0.8), new THREE.Color(0.9, 1, 0.95)], wake: null, beat: 0.7, crash: true, dens: 0.02, amp: 0.6 },
+          splash: [new THREE.Color(0.5, 1, 0.8), new THREE.Color(0.9, 1, 0.95)], wake: null, beat: 0.7, crash: true, dens: 0.034, amp: 0.6 },
 };
 WORLDS.sun.dens = WORLDS.ocean.dens = 0.02; WORLDS.sun.amp = WORLDS.ocean.amp = 1;
 const WORLD_ORDER = ['sun', 'ocean', 'sky', 'cell'];
@@ -683,8 +683,8 @@ function build() {
           vec3 w = d + 0.015 * vec3(sin(d.y * 7.0 + t * 0.5), sin(d.z * 7.0 + t * 0.45), sin(d.x * 7.0 + t * 0.55));
           vec3 s = textureCube(uMem, w).rgb;
           float e = mix(s.r, s.g, 0.5 + 0.5 * sin(t * 0.3 + s.b * 12.0)), breathe = 0.85 + 0.15 * sin(t * 0.8);
-          vec3 col = mix(vec3(0.004, 0.02, 0.026), vec3(0.015, 0.075, 0.085), s.b) * breathe + vec3(0.04, 0.22, 0.19) * e * (0.3 + 0.6 * uHeat);
-          float veil = (1.0 - exp(-pow(uDens * vDist, 2.0))) * 0.6 * (1.0 - 0.7 * uHeat);
+          vec3 col = mix(vec3(0.003, 0.014, 0.016), vec3(0.012, 0.05, 0.05), s.b) * breathe + vec3(0.03, 0.15, 0.12) * e * (0.25 + 0.6 * uHeat);
+          float veil = (1.0 - exp(-pow(uDens * vDist, 2.0))) * 0.88 * (1.0 - 0.6 * uHeat);
           gl_FragColor = vec4(mix(col, uFog, veil), 1.0);
           #include <colorspace_fragment>
         }`,
@@ -979,6 +979,30 @@ function build() {
     birds = new THREE.InstancedMesh(bg, bm, SCHOOLS * PER_SCHOOL);
     birds.instanceMatrix.setUsage(THREE.DynamicDrawUsage); birds.frustumCulled = false; birds.visible = false;
     scene.add(birds);
+    // Proteins for the Cell: lumpy folded globules in loose drifting clusters, tumbling slowly and gently squirming.
+    const pg = new THREE.SphereGeometry(1, 28, 18), pp = pg.attributes.position;
+    for (let i = 0; i < pp.count; i++) {
+      _v.fromBufferAttribute(pp, i);
+      const lump = 1 + 0.22 * Math.sin(_v.x * 4.1 + 1.3) * Math.sin(_v.y * 3.7) + 0.16 * Math.sin(_v.z * 5.3 + _v.x * 2.1) + 0.1 * Math.sin(_v.y * 8.0 + _v.z * 6.0);
+      _v.multiplyScalar(lump).multiply(_v2.set(1, 0.8, 1.25)); pp.setXYZ(i, _v.x, _v.y, _v.z);
+    }
+    pg.computeVertexNormals();
+    const pm = new THREE.MeshStandardMaterial({ roughness: 0.55, emissive: '#0a1a18' });
+    pm.onBeforeCompile = sh => {
+      sh.uniforms.uFishT = plasmaTime;
+      sh.vertexShader = 'uniform float uFishT;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+        float pid = float(gl_InstanceID);
+        transformed += normal * sin(uFishT * 1.6 + pid * 2.1 + position.x * 3.0 + position.y * 2.0) * 0.07;`);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `
+        float prim = pow(1.0 - abs(dot(normal, normalize(vViewPosition))), 2.5);
+        outgoingLight += diffuseColor.rgb * prim * 0.5;
+        #include <opaque_fragment>`);
+    };
+    proteins = new THREE.InstancedMesh(pg, pm, SCHOOLS * PER_SCHOOL);
+    const PCOL = ['#c88a5a', '#9a6fb8', '#5fa89a', '#c4b070', '#b8687a', '#7a92c0'].map(c => new THREE.Color(c));
+    for (let i = 0; i < SCHOOLS * PER_SCHOOL; i++) proteins.setColorAt(i, PCOL[(i * 7 + (i >> 4)) % PCOL.length]);
+    proteins.instanceMatrix.setUsage(THREE.DynamicDrawUsage); proteins.frustumCulled = false; proteins.visible = false;
+    scene.add(proteins);
   }
 
   // Sky wake: curls of wind (dots spiralling out behind the tail) and loose feathers tumbling away.
@@ -1941,18 +1965,27 @@ function draw(dt, alpha = 1) {
 
   // Fish: each school swims a slow looping path; each fish holds its place in the school, and
   // darts away from the player's head when it comes close.
-  fish.visible = world === 'ocean'; birds.visible = world === 'sky';
-  const flock = fish.visible ? fish : birds.visible ? birds : null;
+  fish.visible = world === 'ocean'; birds.visible = world === 'sky'; proteins.visible = world === 'cell';
+  const flock = fish.visible ? fish : birds.visible ? birds : proteins.visible ? proteins : null;
+  const prot = flock === proteins;
   if (flock) {
     const rr = (R ?? R_START) * 0.62, ph = player?.alive ? player.ipos : null;
     let n = 0;
     for (const sc of schools) {
       const t = tNow;
       let cx = Math.sin(t * sc.f[0] + sc.ph[0]), cy = Math.sin(t * sc.f[1] + sc.ph[1]), cz = Math.sin(t * sc.f[2] + sc.ph[2]);
-      if (flock === birds) { const cl = Math.hypot(cx, cy, cz), lo = (SUN_R + 7) / rr; if (cl < lo) { const k = lo / (cl + 1e-3); cx *= k; cy *= k; cz *= k; } }   // keep flocks out of the sun
+      if (flock !== fish) { const cl = Math.hypot(cx, cy, cz), lo = ((prot ? NUC_R + 4 : SUN_R) + 7) / rr; if (cl < lo) { const k = lo / (cl + 1e-3); cx *= k; cy *= k; cz *= k; } }   // keep flocks out of the sun
       _fd.set(Math.cos(t * sc.f[0] + sc.ph[0]) * sc.f[0], Math.cos(t * sc.f[1] + sc.ph[1]) * sc.f[1], Math.cos(t * sc.f[2] + sc.ph[2]) * sc.f[2]).normalize();
       for (const f of sc.fish) {
-        _fp.set(cx * rr, cy * rr, cz * rr).add(f.o);
+        _fp.set(cx * rr, cy * rr, cz * rr);
+        if (prot) {   // proteins spread wide and tumble rather than swim
+          _fp.addScaledVector(f.o, 3.2);
+          _q.setFromAxisAngle(_v2.set(Math.sin(f.w), Math.cos(f.w * 1.7), Math.sin(f.w * 2.3)).normalize(), t * (0.25 + (f.w % 1) * 0.3) + f.w * 3);
+          _m.compose(_fp, _q, _s.setScalar(f.sz * (0.4 + ((f.w * 3.7) % 1) * 0.6)));
+          flock.setMatrixAt(n++, _m);
+          continue;
+        }
+        _fp.add(f.o);
         _fp.x += Math.sin(t * 1.3 + f.w) * 0.25; _fp.y += Math.sin(t * 1.7 + f.w) * 0.15;
         if (ph) { _v.subVectors(_fp, ph); const d = _v.length(); if (d < 6) _fp.addScaledVector(_v, (6 - d) / (d + 0.01) * 0.8); }
         _m.lookAt(ORIGIN, _v2.copy(_fd).addScaledVector(_v3.set(Math.sin(f.w + t), 0, Math.cos(f.w * 2 + t)), 0.12), AX_Y);
