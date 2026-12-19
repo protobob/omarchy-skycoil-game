@@ -1536,7 +1536,7 @@ function build() {
             col = mix(col, uFog, veil);
           }
           // Clearer where the light ripples, and from above; a little milkier near the wall's warning glow.
-          float alpha = gl_FrontFacing ? 0.62 : clamp(0.72 - e * 0.25 + uHeat * 0.15, 0.4, 0.9);
+          float alpha = gl_FrontFacing ? 0.81 : clamp(0.86 - e * 0.125 + uHeat * 0.075, 0.7, 0.95);
           gl_FragColor = vec4(col, alpha);
           #include <colorspace_fragment>
         }`,
@@ -3561,7 +3561,7 @@ function draw(dt, alpha = 1) {
     dust.visible = blobs.visible = !out;
     scene.fog.density = WORLDS[world].dens * (1 - camOut);
     shell.material.uniforms.uDens.value = scene.fog.density;
-    scene.background.copy(WORLDS[world].fog).lerp(day ? DAY : _c.setRGB(0, 0, 0), world === 'ocean' ? Math.max(camOut, 0.35) : camOut);
+    scene.background.copy(WORLDS[world].fog).lerp(day ? DAY : _c.setRGB(0, 0, 0), world === 'ocean' ? Math.max(camOut, 0.18) : camOut);
     const under = world === 'ocean' && !out;
     if (under !== draw.under) { draw.under = under; muffle(under); }
     heatAmp.value = (1 - camOut * 0.85) * WORLDS[world].amp;
