@@ -47,7 +47,7 @@
 </head>
 <body>
 <div id="hud">
-  <div><div><span class="big" id="score">0</span> <span class="dim">LENGTH</span></div><div class="dim">BEST <span id="best">—</span></div><div class="dim">TIME <span id="time">0:00</span> · BEST <span id="best-time">—</span></div><div id="feed"></div></div>
+  <div><div><span class="big" id="score">0</span> <span class="dim">LENGTH</span></div><div class="dim">BEST <span id="best">—</span></div><div class="dim">TIME <span id="time">0:00.0</span> · FASTEST <span id="best-time">—</span></div><div id="feed"></div></div>
   <div id="top"><span id="mode-name">FEAST</span> · <span id="clock">4:00</span> · <span id="alive">12</span> ALIVE</div>
   <div id="board"></div>
 </div>
@@ -1115,9 +1115,9 @@ const GRAV = 24;   // pulls a snake that leaps out of the sun back down
 const CRUISE = 12, BOOST = 22, TURN = 1.8, PATH_D = 0.25, PATH_N = 8192, MAX_SEGS = 480;
 const MODES = { feast: { name: 'FEAST', desc: 'eat the orbs to grow' }, growth: { name: 'GROWTH', desc: 'no food: everyone grows fast on their own, takedowns steal length' } };
 const GROW_RATE = 8;
-// Time in the air is a second score: how long you last each round, with a best for each world and mode.
+// The speedrun clock: how fast you clear a round, by being the last one flying. Each world and mode keeps its fastest clear.
 let roundTime = 0, bestTime = null;
-const fmtTime = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const fmtTime = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 const BOT_NAMES = ['Zephyr', 'Kite', 'Cirrus', 'Nimbus', 'Gale', 'Vortex', 'Stratus', 'Squall', 'Drift', 'Halo', 'Sirocco', 'Jet', 'Mistral', 'Updraft', 'Tempest', 'Aurora'];
 const DRAGON_NAMES = ['Ashwing', 'Cinder', 'Thornscale', 'Vexra', 'Morrow', 'Galdric', 'Briar', 'Sable', 'Ironhide', 'Wyrmwood', 'Fennick', 'Ysolde', 'Emberly', 'Kestrel', 'Hollowfang', 'Quillon'];
 const COLS = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'orange', 'accent'];
@@ -2809,7 +2809,7 @@ function update(dt) {
     const place = alive.length + 1;
     return finish(false, { title: 'SHOT DOWN', detail: `${String(player.killer).startsWith('land:') ? 'You ' + F_WHY[player.killer.slice(5)] : player.killer === 'edge' ? (world === 'cell' ? 'You hit the cell wall' : world === 'space' ? 'You hit an asteroid' : 'You crashed into the Earth') : player.killer === 'earth' ? 'You burned up over the Earth' : PLANETS.some(b => b.id === player.killer) ? `You crashed into ${PLANETS.find(b => b.id === player.killer).name}` : player.killer === 'sun' ? 'You flew into the sun' : player.killer === 'nucleus' ? 'You hit the nucleus' : player.killer === 'mito' ? 'You hit a mitochondrion' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
   }
-  if (alive.length === 1) { score = player.mass; return finish(true, { title: world === 'fantasy' ? 'LAST DRAGON FLYING' : 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
+  if (alive.length === 1) { score = player.mass; return finish(true, { clear: true, title: world === 'fantasy' ? 'LAST DRAGON FLYING' : 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
   if (clock <= 0) {
     const rank = alive.sort((a, b) => b.mass - a.mass).indexOf(player) + 1;
     return finish(rank === 1, { title: rank === 1 ? (world === 'fantasy' ? 'DRAGON KING' : 'SKY KING') : 'THE SKY CLOSED', detail: `Longest of ${alive.length} left: ${rank === 1 ? 'you' : alive[0].name} · you placed ${rank}${ord(rank)} at length ${Math.floor(player.mass)}` });
@@ -2827,17 +2827,17 @@ function setMode(m) {
   mode = m; if (!FIXED_SEED) saved.set('mode', m);
   best = saved.get(bestKey(m), m === 'feast' && world === 'sun' ? saved.get('best', null) : null);
   $('best').textContent = best === null ? '—' : formatScore(best);
-  bestTime = saved.get(bestKey(m) + '-time', null);
+  bestTime = saved.get(bestKey(m) + '-clear', null);
   $('best-time').textContent = bestTime === null ? '—' : fmtTime(bestTime);
   if (state === 'title' && snakes.length) reset();   // the sky behind the title shows the mode
   $('mode-pick').textContent = MODES[m].name; $('mode-desc').textContent = MODES[m].desc; $('mode-name').textContent = MODES[m].name;
 }
 function finish(won, opts) {
-  opts.detail += ` · ${fmtTime(roundTime)} in the air`;
+  if (opts.clear) opts.detail += ` · cleared in ${fmtTime(roundTime)}`;
   endRound(won, opts); saved.set(bestKey(mode), best);
-  if (roundTime > (bestTime ?? 0)) {
-    bestTime = roundTime; saved.set(bestKey(mode) + '-time', bestTime); $('best-time').textContent = fmtTime(bestTime);
-    $('over-best').textContent = [$('over-best').textContent, 'New best time!'].filter(Boolean).join(' · ');
+  if (opts.clear && (bestTime === null || roundTime < bestTime)) {
+    bestTime = roundTime; saved.set(bestKey(mode) + '-clear', bestTime); $('best-time').textContent = fmtTime(bestTime);
+    $('over-best').textContent = [$('over-best').textContent, 'Fastest clear!'].filter(Boolean).join(' · ');
   }
 }
 // Each world keeps its own bests; the Sun keeps the keys it had before there were worlds.
