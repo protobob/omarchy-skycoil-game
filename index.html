@@ -1508,7 +1508,7 @@ function build() {
         gl_FragColor = vec4(caustic(d, 0.0), caustic(d, 4.0), fbm(d * 2.5 + 21.0), 1.0);
       }`);
     seaShell = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), new THREE.ShaderMaterial({
-      side: THREE.DoubleSide, fog: false, transparent: true, depthWrite: false,   // see-through: snakes leaping out show from below, and swimmers from above
+      side: THREE.DoubleSide, fog: false,
       uniforms: { uTime: { value: 0 }, uHeat: { value: 0 }, uSea: { value: seaTex }, uFog: { value: WATER }, uDens: { value: scene.fog.density } },
       vertexShader: `varying vec3 vDir, vView; varying float vDist;
         void main() { vDir = position; vec4 w = modelMatrix * vec4(position, 1.0); vView = cameraPosition - w.xyz; vec4 mv = viewMatrix * w; vDist = -mv.z; gl_Position = projectionMatrix * mv; }`,
@@ -1535,9 +1535,7 @@ function build() {
             float veil = (1.0 - exp(-pow(uDens * vDist, 2.0))) * 0.6 * (1.0 - 0.7 * uHeat);
             col = mix(col, uFog, veil);
           }
-          // Clearer where the light ripples, and from above; a little milkier near the wall's warning glow.
-          float alpha = gl_FrontFacing ? 0.62 : clamp(0.72 - e * 0.25 + uHeat * 0.15, 0.4, 0.9);
-          gl_FragColor = vec4(col, alpha);
+          gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
         }`,
     }));
@@ -3561,7 +3559,7 @@ function draw(dt, alpha = 1) {
     dust.visible = blobs.visible = !out;
     scene.fog.density = WORLDS[world].dens * (1 - camOut);
     shell.material.uniforms.uDens.value = scene.fog.density;
-    scene.background.copy(WORLDS[world].fog).lerp(day ? DAY : _c.setRGB(0, 0, 0), world === 'ocean' ? Math.max(camOut, 0.35) : camOut);
+    scene.background.copy(WORLDS[world].fog).lerp(day ? DAY : _c.setRGB(0, 0, 0), camOut);
     const under = world === 'ocean' && !out;
     if (under !== draw.under) { draw.under = under; muffle(under); }
     heatAmp.value = (1 - camOut * 0.85) * WORLDS[world].amp;
