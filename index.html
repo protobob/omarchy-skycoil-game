@@ -2062,13 +2062,21 @@ function startAmbience() {
     const rubbleLp = ctx.createBiquadFilter(); rubbleLp.type = 'lowpass'; rubbleLp.frequency.value = 900;
     loopOf(6, (d, sr) => {
       let brown = 0;
-      for (let i = 0; i < d.length; i++) { const ph = i / sr; brown = (brown + (Math.random() * 2 - 1) * 0.04) * 0.993; d[i] = brown * 0.5 * (0.6 + 0.4 * Math.sin(ph * 1.7) ** 2); }
+      for (let i = 0; i < d.length; i++) { const ph = i / sr; brown = (brown + (Math.random() * 2 - 1) * 0.04) * 0.993; d[i] = brown * 1.8 * (0.6 + 0.4 * Math.sin(ph * 1.7) ** 2); }
       for (let n = 0; n < 70; n++) {   // knocks: rocks bumping and grinding
         const at = Math.floor(Math.random() * (d.length - sr * 0.2)), f0 = 70 + Math.random() * 160, amp = 0.3 + Math.random() * 0.7;
         for (let i = 0; i < sr * 0.15; i++) { const tt = i / sr; d[at + i] += (Math.sin(2 * Math.PI * f0 * tt) * 0.7 + (Math.random() * 2 - 1) * 0.5) * Math.exp(-tt * 30) * amp; }
       }
     }).connect(rubbleLp).connect(rubbleGain).connect(master);
-    amb = { ctx, lp, humGain, hum, crackGain, crack, surfGain, galeGain, galeLp, windGain, windBp, droneGain, beatGain, gurgleGain, voidGain, roarGain, roarLp, rubbleGain };
+    // Near the Earth: a deep, slow rumble of air, with a sub-bass tone under it.
+    const earthGain = ctx.createGain(); earthGain.gain.value = 0;
+    const earthLp = ctx.createBiquadFilter(); earthLp.type = 'lowpass'; earthLp.frequency.value = 140; earthLp.Q.value = 1.2;
+    loopOf(7, (d, sr) => {
+      let brown = 0;
+      for (let i = 0; i < d.length; i++) { const ph = i / sr; brown = (brown + (Math.random() * 2 - 1) * 0.05) * 0.995; d[i] = brown * 3 * (0.65 + 0.35 * Math.sin(ph * Math.PI * 2 / 3.5) ** 2); }
+    }).connect(earthLp).connect(earthGain).connect(master);
+    const sub = ctx.createOscillator(), subG = ctx.createGain(); sub.frequency.value = 38; subG.gain.value = 0.35; sub.connect(subG).connect(earthGain); sub.start();
+    amb = { ctx, lp, humGain, hum, crackGain, crack, surfGain, galeGain, galeLp, windGain, windBp, droneGain, beatGain, gurgleGain, voidGain, roarGain, roarLp, rubbleGain, earthGain, earthLp };
   } catch {}
 }
 
@@ -2109,9 +2117,11 @@ function updateAmbience(p, edgeNear, dt, sunNear = 0) {
   amb.windGain.gain.setTargetAtTime(boosting && !space ? 0.16 : 0, t, boosting ? 0.06 : 0.25);
   const inSpace = space && (state === 'playing' || state === 'paused') && !ambMuted;
   amb.voidGain.gain.setTargetAtTime(inSpace ? 0.07 : 0, t, 0.6);
-  amb.roarGain.gain.setTargetAtTime(on && space ? (boosting ? 0.5 : 0) : 0, t, boosting ? 0.05 : 0.3);
+  amb.roarGain.gain.setTargetAtTime(on && space ? (boosting ? 0.5 : 0.05) : 0, t, boosting ? 0.05 : 0.3);
   amb.roarLp.frequency.setTargetAtTime(boosting ? 900 : 350, t, 0.15);
   amb.rubbleGain.gain.setTargetAtTime(on && space ? edgeNear * 0.8 : 0, t, 0.15);
+  amb.earthGain.gain.setTargetAtTime(on && space ? sunNear * 0.9 : 0, t, 0.2);
+  amb.earthLp.frequency.setTargetAtTime(110 + sunNear * 120, t, 0.3);
   amb.windBp.frequency.setTargetAtTime(boosting ? 1500 : 500, t, 0.3);
 }
 
@@ -2266,7 +2276,10 @@ function draw(dt, alpha = 1) {
     }
     sats.instanceMatrix.needsUpdate = true;
     // Mission control chatters now and then.
-    if (state === 'playing' && player?.alive) { draw.radioT = (draw.radioT ?? 4) - dt; if (draw.radioT <= 0) { draw.radioT = 7 + Math.random() * 9; radioChatter(0.07); } }
+    // Close to the Earth, mission control comes in on the radio: louder and more often the nearer you are.
+    const en = player?.alive && state === 'playing' ? THREE.MathUtils.clamp(1 - (player.ipos.length() - EARTH_R) / 18, 0, 1) : 0;
+    draw.radioT = (draw.radioT ?? 0) - dt;
+    if (en > 0.1 && draw.radioT <= 0) { draw.radioT = 3.5 + (1 - en) * 5 + Math.random() * 2; radioChatter(0.03 + 0.08 * en); }
     // Pass close by a satellite and it beeps at you.
     if (player?.alive && state === 'playing') for (const sd of satData) {
       sd.beep -= dt; const d = sd.pos.distanceTo(player.ipos);
@@ -2432,7 +2445,7 @@ function draw(dt, alpha = 1) {
     // Above the water the waves stay audible, fading with height.
     const surfNear = world === 'ocean' && p.air && state === 'playing' ? THREE.MathUtils.clamp(1 - (p.ipos.length() - R) / 25, 0, 1) * 0.8 : near;
     const coreR = world === 'sky' ? SUN_R : world === 'cell' ? NUC_R : world === 'space' ? EARTH_R : 0;
-    const sunNear = coreR && p.alive ? Math.pow(THREE.MathUtils.clamp(1 - (p.ipos.length() - coreR) / 14, 0, 1), 1.3) : 0;
+    const sunNear = coreR && p.alive ? Math.pow(THREE.MathUtils.clamp(1 - (p.ipos.length() - coreR) / (world === 'space' ? 18 : 14), 0, 1), 1.3) : 0;
     updateAmbience(p, surfNear, dt, sunNear);
     const fov = (camMode === 'first' ? 78 : 72) + (p.boost && p.alive ? 16 : 0);
     fovNow = THREE.MathUtils.damp(fovNow, fov, 6, dt);
