@@ -179,6 +179,25 @@ const scene = new THREE.Scene();
 // Inside the sun: the air itself is glowing plasma, so distance fades everything into a deep orange.
 const PLASMA = new THREE.Color().setRGB(0.26, 0.06, 0.012), WATER = new THREE.Color().setRGB(0.012, 0.075, 0.11), DAY = new THREE.Color().setRGB(0.22, 0.4, 0.62), DAWN = new THREE.Color().setRGB(0.72, 0.46, 0.38);
 const SUN_R = 3.2;   // the Sky world's little sun, burning at the centre
+const CYTO = new THREE.Color().setRGB(0.008, 0.035, 0.04);   // the Cell world's cytoplasm
+const NUC_R = 6, MITO_N = 8, MITO_R = 1.15, MITO_H = 1.6;     // nucleus radius; mitochondria count, radius, half-length
+const mitos = [];
+// A mitochondrion is a capsule: how far is p from its core segment?
+function mitoDist(p, m) {
+  _md.subVectors(p, m.c); const t = THREE.MathUtils.clamp(_md.dot(m.ax), -MITO_H, MITO_H);
+  return _md.addScaledVector(m.ax, -t).length();
+}
+function mitoHit(p, pad) { for (const m of mitos) if (mitoDist(p, m) < MITO_R + pad) return true; return false; }
+function placeMitos() {
+  mitos.length = 0;
+  for (let i = 0; i < MITO_N; i++) {
+    const dir = new THREE.Vector3(random() * 2 - 1, random() * 2 - 1, random() * 2 - 1).normalize();
+    mitos.push({ dir, frac: 0.3 + random() * 0.4, ax: new THREE.Vector3(random() * 2 - 1, random() * 2 - 1, random() * 2 - 1).normalize(), ph: random() * 6.28, c: new THREE.Vector3() });
+  }
+  moveMitos(0);
+}
+// They drift a little, as a function of match time, so the rules and the picture agree.
+function moveMitos(t) { for (const m of mitos) m.c.copy(m.dir).multiplyScalar((R ?? R_START) * m.frac + Math.sin(t * 0.3 + m.ph) * 1.5); }
 const SUN_DIR = new THREE.Vector3(0.4, 0.8, 0.3).normalize();   // where the Ocean's sun hangs
 scene.background = PLASMA.clone();
 scene.fog = new THREE.FogExp2(PLASMA, 0.02);
@@ -370,6 +389,7 @@ const COLS = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'orange', 'ac
 const radiusOf = m => 0.5 + Math.min(2.5, Math.sqrt(m) * 0.06);
 const segsOf = m => Math.min(MAX_SEGS, 6 + Math.floor(m * 0.45));
 const AX_X = new THREE.Vector3(1, 0, 0), AX_Y = new THREE.Vector3(0, 1, 0), AX_Z = new THREE.Vector3(0, 0, 1);
+const _md = new THREE.Vector3(), _ha = new THREE.Vector3(), _hb = new THREE.Vector3(), _ho = new THREE.Vector3();
 const _q = new THREE.Quaternion(), _qi = new THREE.Quaternion(), _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 const WHITE = new THREE.Color(1, 1, 1), _m = new THREE.Matrix4(), _s = new THREE.Vector3(), _c = new THREE.Color();
 
@@ -404,7 +424,7 @@ const pX = new Float32Array(PELLET_CAP), pY = new Float32Array(PELLET_CAP), pZ =
 let pFieldCount = 0;
 
 // ---- meshes ----
-let seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null;
+let cellShell, nucleus, strandMesh, rungMesh, seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null;
 const plasmaTime = { value: 0 }, plasmaScale = { value: 400 }, heatAmp = { value: 1 };
 // Snake and food colours, kept apart from the sun's orange: warm hues burn white-hot instead
 // (yellow to cream, orange to near white), red turns rose, and the cool ones stay as they are.
@@ -423,6 +443,11 @@ const WORLD_COLS = {
     return c;
   }),
   sky: COLS.map(k => new THREE.Color(PALETTE[k])),
+  cell: COLS.map(k => {   // greens, cyans and blues would melt into the teal, so they lighten
+    const c = new THREE.Color(PALETTE[k]), hsl = c.getHSL({});
+    if (hsl.h > 0.2 && hsl.h < 0.72) c.lerp(new THREE.Color(1, 1, 1), 0.35);
+    return c;
+  }),
 };
 const heads = [], flukes = [], palCols = WORLD_COLS.sun.map(c => c.clone()), palCss = palCols.map(c => '#' + c.getHexString());
 // The worlds: everything that differs between flying through the sun and swimming through the ocean.
@@ -436,12 +461,16 @@ const WORLDS = {
   sky: { name: 'SKY', desc: 'fly the dawn sky inside the Earth', fog: DAWN, sky: '#ffe2cc', ground: '#6a78a8', light: '#ffd8b4', corona: [1, 0.6, 0.4], tint: [0.08, 0.03, 0.05],
          motesA: [1, 0.85, 0.65], motesB: [1, 0.96, 0.9], blobsA: [0.85, 0.7, 0.75], blobsB: [1, 0.92, 0.88], bubble: 0, moteSize: 0.28, glow: 'var(--red)',
          splash: [new THREE.Color(1, 1, 1), new THREE.Color(1, 0.9, 0.8)], wake: null, beat: 0.85, crash: true, dens: 0.009, amp: 0.25 },
+  cell: { name: 'CELL', desc: 'swim inside a living cell', fog: CYTO, sky: '#c8f0e6', ground: '#0a3038', light: '#e0fff6', corona: [0.3, 0.8, 0.7], tint: [0, 0.04, 0.035],
+          motesA: [0.35, 0.85, 0.7], motesB: [0.8, 1, 0.9], blobsA: [0.12, 0.4, 0.36], blobsB: [0.3, 0.7, 0.6], bubble: 0, blobBubble: 1, moteSize: 0.3, glow: 'var(--green)',
+          splash: [new THREE.Color(0.5, 1, 0.8), new THREE.Color(0.9, 1, 0.95)], wake: null, beat: 0.7, crash: true, dens: 0.02, amp: 0.6 },
 };
 WORLDS.sun.dens = WORLDS.ocean.dens = 0.02; WORLDS.sun.amp = WORLDS.ocean.amp = 1;
-const WORLD_ORDER = ['sun', 'ocean', 'sky'];
+const WORLD_ORDER = ['sun', 'ocean', 'sky', 'cell'];
 let world = WORLD_ORDER.includes(saved.get('world', 'sun')) ? saved.get('world', 'sun') : 'sun';
 const BUB_N = 1400, bPos = new Float32Array(BUB_N * 3), bVel = new Float32Array(BUB_N * 3), bSize = new Float32Array(BUB_N), bAlpha = new Float32Array(BUB_N), bLife = new Float32Array(BUB_N);
 let bNext = 0, bubbles, fish;
+const mitoMeshes = [], BASES = ['#6fd8b4', '#f0c070', '#e8789a', '#7aa4f0'].map(c => new THREE.Color(c));   // A, T, G, C
 const CURL_N = 900, cPos = new Float32Array(CURL_N * 3), cAlpha = new Float32Array(CURL_N), curls = [];
 for (let i = 0; i < CURL_N; i++) { curls.push({ life: 0, o: new THREE.Vector3(), d: new THREE.Vector3(), u: new THREE.Vector3(), w: new THREE.Vector3(), th: 0 }); cPos[i * 3 + 1] = 1e5; }
 let curlNext = 0, featherNext = 0;
@@ -631,6 +660,69 @@ function build() {
     sunLight = new THREE.PointLight('#ffc890', 0.9, 0, 0);
     sunBall.add(sunLight);
     scene.add(sunBall);
+  }
+
+  // The Cell world: a breathing membrane, the nucleus at the centre, and mitochondria drifting about.
+  {
+    const memTex = bakeCube(`
+      void main() {
+        vec3 d = normalize(vDir);
+        vec3 warp = vec3(fbm(d * 3.0), fbm(d * 3.0 + 5.0), fbm(d * 3.0 + 9.0)) - 0.5;
+        vec3 q = d + warp * 0.3;
+        vec2 c = cells(q * 9.0, 0.0), c2 = cells(q * 9.0, 3.0);
+        gl_FragColor = vec4(1.0 - smoothstep(0.0, 0.22, c.y - c.x), 1.0 - smoothstep(0.0, 0.22, c2.y - c2.x), fbm(q * 6.0), 1.0);
+      }`);
+    cellShell = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), new THREE.ShaderMaterial({
+      side: THREE.BackSide, fog: false,
+      uniforms: { uTime: { value: 0 }, uHeat: { value: 0 }, uMem: { value: memTex }, uFog: { value: CYTO }, uDens: { value: 0.02 } },
+      vertexShader: `varying vec3 vDir; varying float vDist; void main() { vDir = position; vec4 mv = modelViewMatrix * vec4(position, 1.0); vDist = -mv.z; gl_Position = projectionMatrix * mv; }`,
+      fragmentShader: `
+        uniform float uTime, uHeat, uDens; uniform vec3 uFog; uniform samplerCube uMem; varying vec3 vDir; varying float vDist;
+        void main() {
+          vec3 d = normalize(vDir); float t = uTime;
+          vec3 w = d + 0.015 * vec3(sin(d.y * 7.0 + t * 0.5), sin(d.z * 7.0 + t * 0.45), sin(d.x * 7.0 + t * 0.55));
+          vec3 s = textureCube(uMem, w).rgb;
+          float e = mix(s.r, s.g, 0.5 + 0.5 * sin(t * 0.3 + s.b * 12.0)), breathe = 0.85 + 0.15 * sin(t * 0.8);
+          vec3 col = mix(vec3(0.004, 0.02, 0.026), vec3(0.015, 0.075, 0.085), s.b) * breathe + vec3(0.04, 0.22, 0.19) * e * (0.3 + 0.6 * uHeat);
+          float veil = (1.0 - exp(-pow(uDens * vDist, 2.0))) * 0.6 * (1.0 - 0.7 * uHeat);
+          gl_FragColor = vec4(mix(col, uFog, veil), 1.0);
+          #include <colorspace_fragment>
+        }`,
+    }));
+    cellShell.visible = false; scene.add(cellShell);
+    nucleus = new THREE.Mesh(new THREE.SphereGeometry(NUC_R, 64, 32), new THREE.ShaderMaterial({
+      uniforms: { uTime: plasmaTime, uTex: { value: seaShell.material.uniforms.uSea.value } },
+      vertexShader: `varying vec3 vP, vN, vV; void main() { vP = position; vec4 w = modelMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`,
+      fragmentShader: `
+        uniform float uTime; uniform samplerCube uTex; varying vec3 vP, vN, vV;
+        void main() {
+          vec3 d = normalize(vP); float t = uTime;
+          vec3 s = textureCube(uTex, d + 0.03 * vec3(sin(t * 0.3 + d.y * 5.0), sin(t * 0.25 + d.z * 5.0), 0.0)).rgb;
+          float web = mix(s.r, s.g, 0.5 + 0.5 * sin(t * 0.4 + s.b * 20.0));
+          vec3 col = mix(vec3(0.02, 0.015, 0.07), vec3(0.09, 0.06, 0.24), s.b) + vec3(0.3, 0.22, 0.75) * web * 0.3;
+          col = mix(col, vec3(0.16, 0.05, 0.22), smoothstep(0.82, 0.9, dot(d, normalize(vec3(0.3, 0.5, 0.8)))));   // the nucleolus
+          float fres = pow(1.0 - abs(dot(vN, vV)), 2.5);
+          col += vec3(0.25, 0.6, 0.85) * fres * 0.55;
+          gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    }));
+    nucleus.visible = false; scene.add(nucleus);
+    const mm = new THREE.MeshStandardMaterial({ color: '#d98a4a', roughness: 0.45, emissive: '#3a1a08' });
+    mm.onBeforeCompile = sh => {
+      sh.vertexShader = 'varying vec3 vML;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvML = position;');
+      sh.fragmentShader = 'varying vec3 vML;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
+        float cr = sin(vML.y * 7.0 + sin(vML.x * 5.0 + vML.z * 3.0) * 1.5), fold = smoothstep(0.55, 0.95, cr);   // cristae: folds across the capsule
+        float rim = pow(1.0 - abs(dot(normal, normalize(vViewPosition))), 2.0);
+        outgoingLight = outgoingLight * (0.7 + 0.4 * fold) + vec3(1.0, 0.55, 0.2) * (fold * 0.12 + rim * 0.35);
+        #include <opaque_fragment>`);
+    };
+    const mg = new THREE.CapsuleGeometry(MITO_R, MITO_H * 2, 8, 16);
+    for (let i = 0; i < MITO_N; i++) { const m = new THREE.Mesh(mg, mm); m.visible = false; scene.add(m); mitoMeshes.push(m); }
+    // DNA: each body segment becomes a pair of beads (the two strands) and a rung between them.
+    strandMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 16, 12), sunSkin(new THREE.MeshStandardMaterial({ roughness: 0.3, metalness: 0.1 })), SEG_CAP * 2);
+    rungMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 6), new THREE.MeshStandardMaterial({ roughness: 0.5, emissive: '#102824' }), SEG_CAP);
+    for (const im of [strandMesh, rungMesh]) { im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.setColorAt(0, WHITE); im.count = 0; im.frustumCulled = false; im.visible = false; scene.add(im); }
   }
 
   // Seen from outside: a faint corona round the sun, and stars. The shell hides both from inside.
@@ -941,10 +1033,10 @@ function build() {
 // Snake skin in the sun: a dark sunspot core with a rim glowing in the snake's own colour, so the
 // outline reads against the bright plasma. Colour above 1 (the travelling pulses) glows outright.
 // In the Ocean the skin is wet instead: a soft sheen at the edges and sunlight caustics rippling over it.
-const skinOcean = { value: 0 }, skinSky = { value: 0 };
+const skinOcean = { value: 0 }, skinSky = { value: 0 }, skinCell = { value: 0 };
 function sunSkin(mat) {
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uOcean = skinOcean; sh.uniforms.uSky = skinSky; sh.uniforms.uSkinT = plasmaTime;
+    sh.uniforms.uOcean = skinOcean; sh.uniforms.uSky = skinSky; sh.uniforms.uCell = skinCell; sh.uniforms.uSkinT = plasmaTime;
     sh.vertexShader = 'varying vec3 vSkinW, vSkinL;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
       vSkinL = position;
       vec4 skinW = vec4(transformed, 1.0);
@@ -952,7 +1044,7 @@ function sunSkin(mat) {
         skinW = instanceMatrix * skinW;
       #endif
       vSkinW = (modelMatrix * skinW).xyz;`);
-    sh.fragmentShader = 'uniform float uOcean, uSky, uSkinT; varying vec3 vSkinW, vSkinL;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
+    sh.fragmentShader = 'uniform float uOcean, uSky, uCell, uSkinT; varying vec3 vSkinW, vSkinL;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
       float rim = pow(1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0), 2.2);
       vec3 skin = min(diffuseColor.rgb, vec3(1.0)), hot = diffuseColor.rgb - skin;
       if (uOcean > 0.5) {
@@ -961,6 +1053,8 @@ function sunSkin(mat) {
         float cc = sin((q.x + q.y) * 0.8 + sin(q.x * 1.7 - q.y + t) * 0.8);
         float caus = pow(clamp(1.0 - abs(ca + cb + cc) * 0.45, 0.0, 1.0), 5.0);
         outgoingLight = outgoingLight * 0.9 + skin * 0.12 + vec3(0.55, 0.85, 1.0) * caus * 0.3 + vec3(0.6, 0.85, 1.0) * pow(rim, 1.6) * 0.15;
+      } else if (uCell > 0.5) {
+        outgoingLight = outgoingLight * 0.85 + skin * pow(rim, 1.5) * 0.7;   // glossy beads with a soft glowing edge
       } else if (uSky > 0.5) {
         // Feathers: offset rows of rounded tips, each shadowed where the row above overlaps it.
         vec3 p = normalize(vSkinL);
@@ -1036,6 +1130,7 @@ function placeSnake(s) {
     if (_v.length() > 1) continue;
     _v.multiplyScalar(R_START * 0.55);
     if (snakes.some(o => o !== s && o.pos.lengthSq() && o.pos.distanceTo(_v) < 14)) continue;
+    if (world === 'cell' && mitoHit(_v, 6)) continue;
     break;
   }
   s.pos.copy(_v);
@@ -1066,6 +1161,7 @@ function spawnFieldPellet() {
     if (_v.lengthSq() > 1) continue;
     _v.multiplyScalar(R * 0.94);
     if (world === 'sky' && _v.length() < SUN_R + 2) continue;
+    if (world === 'cell' && (_v.length() < NUC_R + 2 || mitoHit(_v, 1.5))) continue;
     addPellet(_v.x, _v.y, _v.z, 1, Math.floor(random() * 8));
     return;
   }
@@ -1079,6 +1175,7 @@ function reset() {
   for (let i = names.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [names[i], names[j]] = [names[j], names[i]]; }
   snakes = [];
   for (let i = 0; i < FIELD; i++) snakes.push(makeSnake(i, i ? names[i - 1] : 'You'));
+  if (world === 'cell') placeMitos(); else mitos.length = 0;
   for (const s of snakes) { placeSnake(s); s.prevPos.copy(s.pos); s.prevQ.copy(s.q); s.ipos.copy(s.pos); s.iq.copy(s.q); }
   player = snakes[0];
   if (mode === 'feast') for (let i = 0; i < PELLETS_FIELD; i++) spawnFieldPellet();
@@ -1152,6 +1249,7 @@ function applyWorld(w) {
   world = w; const W = WORLDS[w];
   if (!FIXED_SEED) saved.set('world', w);
   skyShell.visible = w === 'sun'; seaShell.visible = w === 'ocean'; earthShell.visible = sunBall.visible = w === 'sky';
+  cellShell.visible = nucleus.visible = strandMesh.visible = rungMesh.visible = w === 'cell'; for (const m of mitoMeshes) m.visible = w === 'cell';
   scene.fog.color.copy(W.fog);
   hemi.color.set(W.sky); hemi.groundColor.set(W.ground); sun.color.set(W.light);
   corona.material.uniforms.uCol.value.setRGB(...W.corona);
@@ -1159,9 +1257,10 @@ function applyWorld(w) {
   for (const [pts, A, B] of [[dust, W.motesA, W.motesB], [blobs, W.blobsA, W.blobsB]]) {
     const u = pts.material.uniforms; u.uColA.value.setRGB(...A); u.uColB.value.setRGB(...B); u.uBubble.value = W.bubble;
   }
+  blobs.material.uniforms.uBubble.value = W.blobBubble ?? W.bubble;
   dust.material.uniforms.uSize.value = W.moteSize;
   WORLD_COLS[w].forEach((c, i) => { palCols[i].copy(c); palCss[i] = '#' + c.getHexString(); });
-  skinOcean.value = w === 'ocean' ? 1 : 0; skinSky.value = w === 'sky' ? 1 : 0;
+  skinOcean.value = w === 'ocean' ? 1 : 0; skinSky.value = w === 'sky' ? 1 : 0; skinCell.value = w === 'cell' ? 1 : 0;
   blobs.material.uniforms.uWisp.value = w === 'sky' ? 1 : 0;
   for (const h of heads) {
     h.userData.wingGrp.visible = w === 'sun'; h.userData.finGrp.visible = w === 'ocean'; h.userData.pegGrp.visible = w === 'sky';
@@ -1213,7 +1312,7 @@ function kill(s, by, why) {
   const near = player.pos.distanceTo(s.pos);
   if (s === player) { shake = 0.8; noise(0.8, 0.35, 500); sound(220, 0.6, 'sawtooth', 50, 0.12); }
   else if (by === player) { shake = 0.35; noise(0.4, 0.25, 900); sound(523, 0.12, 'square', 784, 0.1); setTimeout(() => sound(784, 0.2, 'square', 1046, 0.1), 90); feed(`You took down ${s.name}`); }
-  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why === 'edge' ? `${s.name} crashed into the Earth` : why === 'sun' ? `${s.name} flew into the sun` : `${by ? by.name : '?'} took down ${s.name}`); }
+  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why === 'edge' ? `${s.name} ${world === 'cell' ? 'hit the cell wall' : 'crashed into the Earth'}` : why === 'sun' ? `${s.name} flew into the sun` : why === 'nucleus' ? `${s.name} hit the nucleus` : why === 'mito' ? `${s.name} hit a mitochondrion` : `${by ? by.name : '?'} took down ${s.name}`); }
   s.killer = by ? by.name : why;
 }
 
@@ -1241,7 +1340,7 @@ function drawCorpses(dt, n) {
       if (ocean) { bubble(x, y, z, co.r * 0.7, 0.3 + co.r * 0.15, 2); bubble(x, y, z, co.r * 0.7, 0.25 + co.r * 0.1, 2); }
       else burst(x, y, z, col, 3, 5);
       if (co.to && i % 3 === 0) mote(x, y, z, col, co.to);
-      if (near < 45 && i % 3 === 0) sound(ocean ? 500 + Math.random() * 400 : 900 + Math.random() * 700, 0.05, ocean ? 'sine' : 'triangle', ocean ? 1100 : 300, 0.03 * (1 - near / 45));
+      if (near < 45 && i % 3 === 0) sound(ocean || world === 'cell' ? 500 + Math.random() * 400 : 900 + Math.random() * 700, 0.05, ocean ? 'sine' : 'triangle', ocean ? 1100 : 300, 0.03 * (1 - near / 45));
     }
     for (let i = co.popped; i < co.n && n < SEG_CAP; i++) {
       const flash = 1 - THREE.MathUtils.clamp((i / co.n * co.dur - co.t) / 0.12, 0, 1);
@@ -1300,6 +1399,7 @@ function drawMotes(dt) {
 function blocked(p, rad, self) {
   if (p.length() > R - rad - 2) return true;
   if (world === 'sky' && p.length() < SUN_R + rad + 1.5) return true;
+  if (world === 'cell' && (p.length() < NUC_R + rad + 1.5 || mitoHit(p, rad + 1.2))) return true;
   return nearGrid(segGrid, p.x, p.y, p.z, i => {
     if (segO[i] === self.id) return false;
     const dx = segX[i] - p.x, dy = segY[i] - p.y, dz = segZ[i] - p.z, rr = segR[i] + rad + 0.6;
@@ -1329,7 +1429,8 @@ function botThink(s) {
   }
   const edge = R - s.pos.length();
   if (edge < 9 + s.r * 3) { s.want.copy(s.pos).multiplyScalar(-1).normalize().addScaledVector(s.fwd, 0.3).normalize(); s.mode = 'edge'; return; }
-  if (world === 'sky' && s.pos.length() < SUN_R + 8 + s.r * 3) { s.want.copy(s.pos).normalize().addScaledVector(s.fwd, 0.4).normalize(); s.mode = 'sun'; return; }
+  const core = world === 'sky' ? SUN_R : world === 'cell' ? NUC_R : 0;
+  if (core && s.pos.length() < core + 8 + s.r * 3) { s.want.copy(s.pos).normalize().addScaledVector(s.fwd, 0.4).normalize(); s.mode = 'sun'; return; }
 
   // Hunt: cut in front of a nearby smaller snake.
   if (s.mass > 45 && clock < MATCH_TIME - 20 && random() < s.aggr * 0.6) {
@@ -1387,6 +1488,7 @@ function update(dt) {
   stepN++;
   clock = Math.max(0, clock - dt);
   R = R_END + (R_START - R_END) * (clock / MATCH_TIME);
+  if (world === 'cell') moveMitos(MATCH_TIME - clock);
 
   // Player input: keys, then the mouse as a virtual stick, then the gamepad.
   let yaw = (isHeld('left') ? 1 : 0) - (isHeld('right') ? 1 : 0), pitch = (isHeld('up') ? 1 : 0) - (isHeld('down') ? 1 : 0);
@@ -1487,6 +1589,10 @@ function update(dt) {
     if (!s.alive) continue;
     if (crash && s.pos.length() > R - s.r * 0.5) { kill(s, null, 'edge'); continue; }
     if (world === 'sky' && s.pos.length() < SUN_R + s.r * 0.6) { kill(s, null, 'sun'); continue; }
+    if (world === 'cell') {
+      if (s.pos.length() < NUC_R + s.r * 0.6) { kill(s, null, 'nucleus'); continue; }
+      if (mitoHit(s.pos, s.r * 0.6)) { kill(s, null, 'mito'); continue; }
+    }
     let hitBy = -1;
     nearGrid(segGrid, s.pos.x, s.pos.y, s.pos.z, i => {
       if (segO[i] === s.id) return false;
@@ -1533,7 +1639,7 @@ function update(dt) {
   const alive = snakes.filter(s => s.alive);
   if (!player.alive) {
     const place = alive.length + 1;
-    return finish(false, { title: 'SHOT DOWN', detail: `${player.killer === 'edge' ? 'You crashed into the Earth' : player.killer === 'sun' ? 'You flew into the sun' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
+    return finish(false, { title: 'SHOT DOWN', detail: `${player.killer === 'edge' ? (world === 'cell' ? 'You hit the cell wall' : 'You crashed into the Earth') : player.killer === 'sun' ? 'You flew into the sun' : player.killer === 'nucleus' ? 'You hit the nucleus' : player.killer === 'mito' ? 'You hit a mitochondrion' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
   }
   if (alive.length === 1) { score = player.mass; return finish(true, { title: 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
   if (clock <= 0) {
@@ -1608,7 +1714,30 @@ function startAmbience() {
         d[i] = brown * 2.5 * gust;
       }
     }).connect(galeLp).connect(galeGain).connect(master);
-    amb = { ctx, lp, humGain, hum, crackGain, crack, surfGain, galeGain, galeLp, windGain, windBp };
+    // The Cell: a low organic drone, a heartbeat throb (louder near the nucleus) and a wet gurgle near the membrane.
+    const droneGain = ctx.createGain(); droneGain.gain.value = 0;
+    const droneLp = ctx.createBiquadFilter(); droneLp.type = 'lowpass'; droneLp.frequency.value = 260; droneLp.Q.value = 4;
+    for (const [fr, ty] of [[55, 'sawtooth'], [55.6, 'sawtooth'], [82.4, 'triangle']]) { const o = ctx.createOscillator(); o.type = ty; o.frequency.value = fr; const g = ctx.createGain(); g.gain.value = 0.3; o.connect(g).connect(droneLp); o.start(); }
+    const lfo = ctx.createOscillator(), lfoG = ctx.createGain(); lfo.frequency.value = 0.15; lfoG.gain.value = 120; lfo.connect(lfoG).connect(droneLp.frequency); lfo.start();
+    droneLp.connect(droneGain).connect(master);
+    const beatGain = ctx.createGain(); beatGain.gain.value = 0;
+    loopOf(1.1, (d, sr) => {
+      for (const [at, amp] of [[0, 1], [0.27, 0.7]]) {
+        const s0 = Math.floor(at * sr);
+        for (let i = 0; i < sr * 0.35 && s0 + i < d.length; i++) { const tt = i / sr; d[s0 + i] += Math.sin(2 * Math.PI * (48 + 30 * Math.exp(-tt * 20)) * tt) * Math.exp(-tt * 11) * amp; }
+      }
+    }).connect(beatGain).connect(master);
+    const gurgleGain = ctx.createGain(); gurgleGain.gain.value = 0;
+    const gurgleLp = ctx.createBiquadFilter(); gurgleLp.type = 'lowpass'; gurgleLp.frequency.value = 700;
+    loopOf(5, (d, sr) => {
+      let brown = 0;
+      for (let i = 0; i < d.length; i++) { brown = (brown + (Math.random() * 2 - 1) * 0.03) * 0.99; d[i] = brown * 1.2; }
+      for (let n = 0; n < 45; n++) {   // bloops: short pitch-rising sines
+        const at = Math.floor(Math.random() * (d.length - sr * 0.12)), f0 = 140 + Math.random() * 260, amp = 0.2 + Math.random() * 0.4;
+        for (let i = 0; i < sr * 0.1; i++) { const tt = i / sr; d[at + i] += Math.sin(2 * Math.PI * f0 * (1 + tt * 6) * tt) * Math.exp(-tt * 35) * amp; }
+      }
+    }).connect(gurgleLp).connect(gurgleGain).connect(master);
+    amb = { ctx, lp, humGain, hum, crackGain, crack, surfGain, galeGain, galeLp, windGain, windBp, droneGain, beatGain, gurgleGain };
   } catch {}
 }
 
@@ -1635,11 +1764,15 @@ function updateAmbience(p, edgeNear, dt, sunNear = 0) {
   amb.hum[1].frequency.setTargetAtTime(73.5 + body * 66, t, 0.1);
   amb.hum[2].frequency.setTargetAtTime(140 + body * 120, t, 0.1);
   const ocean = world === 'ocean';
-  const sky = world === 'sky', crackle = sky ? sunNear : ocean ? 0 : edgeNear;
+  const sky = world === 'sky', cell = world === 'cell', crackle = sky ? sunNear : ocean || cell ? 0 : edgeNear;
   amb.crackGain.gain.setTargetAtTime(on ? crackle * 0.5 : 0, t, 0.1);
   amb.crack.playbackRate.setTargetAtTime(0.8 + crackle * 0.7, t, 0.2);
   amb.galeGain.gain.setTargetAtTime(on && sky ? edgeNear * 0.7 : 0, t, 0.2);
   amb.galeLp.frequency.setTargetAtTime(380 + edgeNear * 300, t, 0.3);
+  const inCell = cell && (state === 'playing' || state === 'paused') && !ambMuted;
+  amb.droneGain.gain.setTargetAtTime(inCell ? 0.05 : 0, t, 0.5);
+  amb.beatGain.gain.setTargetAtTime(on && cell ? 0.06 + sunNear * 0.5 : 0, t, 0.2);
+  amb.gurgleGain.gain.setTargetAtTime(on && cell ? edgeNear * 0.6 : 0, t, 0.15);
   amb.surfGain.gain.setTargetAtTime(on && ocean ? edgeNear * 0.55 : 0, t, 0.15);
   const boosting = on && p.boost;
   amb.windGain.gain.setTargetAtTime(boosting ? 0.16 : 0, t, boosting ? 0.06 : 0.25);
@@ -1675,7 +1808,8 @@ function draw(dt, alpha = 1) {
   let n = 0;
   const a = state === 'playing' ? alpha : 1;
   for (const fl of flukes) fl.visible = false;
-  const feathered = world === 'sky';
+  const feathered = world === 'sky', helix = world === 'cell';
+  let hn = 0;
   for (const s of snakes) {
     if (!s.alive) continue;
     s.ipos.lerpVectors(s.prevPos, s.pos, a); s.iq.slerpQuaternions(s.prevQ, s.q, a);
@@ -1691,6 +1825,26 @@ function draw(dt, alpha = 1) {
       if (s === player && i < 12 && camMode === 'over' && camera.position.distanceToSquared(_v3.set(s.px[j], s.py[j], s.pz[j])) < (s.r * 1.6 + 0.6) ** 2) continue;   // keep the neck out of the lens
       _s.setScalar(s.r * taper);
       _v.set(s.px[j] + (s.px[j1] - s.px[j]) * f, s.py[j] + (s.py[j1] - s.py[j]) * f, s.pz[j] + (s.pz[j1] - s.pz[j]) * f);
+      if (helix) {
+        // DNA: two beads twisting round the line of the body, joined by a base-pair rung; the twist turns slowly.
+        const jh = (j + k) % PATH_N;
+        _v2.set(s.px[jh] - s.px[j], s.py[jh] - s.py[j], s.pz[jh] - s.pz[j]);
+        if (_v2.lengthSq() < 1e-8) _v2.copy(s.fwd); else _v2.normalize();
+        _ha.crossVectors(_v2, AX_Y); if (_ha.lengthSq() < 1e-4) _ha.crossVectors(_v2, AX_X); _ha.normalize(); _hb.crossVectors(_v2, _ha);
+        const rr = s.r * taper, th = i * 0.55 - tNow * 2.5 + s.id * 1.3;
+        _ho.copy(_ha).multiplyScalar(Math.cos(th)).addScaledVector(_hb, Math.sin(th));
+        const bead = rr * 0.36;
+        for (const sg of [1, -1]) {
+          _m.makeScale(bead, bead, bead).setPosition(_v.x + _ho.x * rr * 0.72 * sg, _v.y + _ho.y * rr * 0.72 * sg, _v.z + _ho.z * rr * 0.72 * sg);
+          strandMesh.setMatrixAt(hn * 2 + (sg > 0 ? 0 : 1), _m);
+          strandMesh.setColorAt(hn * 2 + (sg > 0 ? 0 : 1), palCols[sg > 0 ? s.c1 : s.c2]);
+        }
+        _q.setFromUnitVectors(AX_Y, _ho);
+        rungMesh.setMatrixAt(hn, _m.compose(_v, _q, _s.set(rr * 0.12, rr * 1.44, rr * 0.12)));
+        rungMesh.setColorAt(hn, BASES[(i + s.id) % 4]);
+        hn++; tail = j; tailI = i;
+        continue;
+      }
       if (feathered) {
         // Turn each segment along the body (its z toward the head), so the feather rows run head to tail.
         const jh = (j + k) % PATH_N;
@@ -1732,7 +1886,8 @@ function draw(dt, alpha = 1) {
     const beat = Math.sin(s.flapPh);
     // Each downstroke whooshes: your own up close, other snakes quieter with distance and panned to their side.
     if (state === 'playing' && player?.alive && Math.cos(s.flapPh) < 0 && (s.flapCos ?? 1) >= 0) {
-      if (s === player) flapSound(s.boost);
+      if (world === 'cell') { /* no wings in a cell */ }
+      else if (s === player) flapSound(s.boost);
       else {
         _v.copy(s.ipos).sub(camera.position);
         const d = _v.length();
@@ -1743,6 +1898,12 @@ function draw(dt, alpha = 1) {
     for (const w of h.userData.wings) w.rotation.z = w.userData.side * (0.15 + (s.boost ? 0.65 : 0.45) * beat);
     for (const w of h.userData.pegs) w.rotation.z = w.userData.side * (0.1 + (s.boost ? 0.8 : 0.6) * beat);
     for (const f of h.userData.fins) { f.rotation.z = f.userData.side * (-0.25 + 0.3 * beat); f.rotation.y = f.userData.side * 0.25 * Math.cos(s.flapPh); }
+  }
+  strandMesh.count = hn * 2; rungMesh.count = hn;
+  if (hn) { strandMesh.instanceMatrix.needsUpdate = rungMesh.instanceMatrix.needsUpdate = true; strandMesh.instanceColor.needsUpdate = rungMesh.instanceColor.needsUpdate = true; }
+  if (helix) {
+    nucleus.rotation.y = tNow * 0.05; nucleus.scale.setScalar(1 + Math.sin(tNow * 1.2) * 0.012);
+    mitos.forEach((m, i) => { const mesh = mitoMeshes[i]; mesh.position.copy(m.c); mesh.quaternion.setFromUnitVectors(AX_Y, m.ax); });
   }
   const cdt = state === 'paused' ? 0 : dt;
   n = drawCorpses(cdt, n);
@@ -1839,7 +2000,7 @@ function draw(dt, alpha = 1) {
   sparks.geometry.attributes.color.needsUpdate = true;
 
   // The edge of the sky glows brighter as you near it.
-  const shell = world === 'sun' ? skyShell : world === 'ocean' ? seaShell : earthShell;
+  const shell = world === 'sun' ? skyShell : world === 'ocean' ? seaShell : world === 'sky' ? earthShell : cellShell;
   shell.scale.setScalar(R ?? R_START);
   const edge = player ? R - player.pos.length() : 99;
   shell.material.uniforms.uTime.value = tNow;
@@ -1887,7 +2048,8 @@ function draw(dt, alpha = 1) {
     for (const k in glow) $(`glow-${k}`).style.opacity = Math.min(1, near * (glow[k] + ahead)).toFixed(3);
     // Above the water the waves stay audible, fading with height.
     const surfNear = world === 'ocean' && p.air && state === 'playing' ? THREE.MathUtils.clamp(1 - (p.ipos.length() - R) / 25, 0, 1) * 0.8 : near;
-    const sunNear = world === 'sky' && p.alive ? Math.pow(THREE.MathUtils.clamp(1 - (p.ipos.length() - SUN_R) / 14, 0, 1), 1.3) : 0;
+    const coreR = world === 'sky' ? SUN_R : world === 'cell' ? NUC_R : 0;
+    const sunNear = coreR && p.alive ? Math.pow(THREE.MathUtils.clamp(1 - (p.ipos.length() - coreR) / 14, 0, 1), 1.3) : 0;
     updateAmbience(p, surfNear, dt, sunNear);
     const fov = (camMode === 'first' ? 78 : 72) + (p.boost && p.alive ? 16 : 0);
     fovNow = THREE.MathUtils.damp(fovNow, fov, 6, dt);
