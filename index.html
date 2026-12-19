@@ -70,6 +70,7 @@
 <div id="paused" class="screen"><div>
   <h1>PAUSED</h1>
   <p>Press <span class="key">Esc</span> to resume</p>
+  <p>Press <span class="key">T</span> for the main menu</p>
   <p class="leave">Press <span class="key">Q</span> to go back to Game Vibes</p>
 </div></div>
 
@@ -78,6 +79,7 @@
   <p id="over-detail"></p>
   <p id="over-best" class="key"></p>
   <p>Press <span class="key">Space</span> to fly again</p>
+  <p class="dim">Press <span class="key">T</span> for the main menu</p>
 </div></div>
 
 <div id="help" class="screen"><div>
@@ -93,6 +95,7 @@
     <tr><td class="key">C</td><td>Over-the-head or first-person view</td></tr>
     <tr><td class="key">Gamepad</td><td>Left stick steer · A boost · LB/RB roll · Y camera · Back invert · Start pause</td></tr>
     <tr><td class="key">Esc / P</td><td>Pause, resume, back to all games</td></tr>
+    <tr><td class="key">T</td><td>Main menu (when paused or after a round)</td></tr>
     <tr><td class="key">M</td><td>Sound on or off</td></tr>
     <tr><td class="key">?</td><td>This help</td></tr>
   </table>
@@ -942,7 +945,7 @@ addEventListener('resize', () => {
 // frame for the screens, and once per simulation step inside update(), so a press is never lost or doubled.
 const ACTIONS = {
   left: ['ArrowLeft', 'KeyA'], right: ['ArrowRight', 'KeyD'], up: ['ArrowUp', 'KeyW'], down: ['ArrowDown', 'KeyS'],
-  action: ['Space', 'Enter'], roll: ['ShiftLeft', 'ShiftRight'], view: ['KeyC'], invert: ['KeyI'], pause: ['Escape', 'KeyP'], leave: ['KeyQ'], mute: ['KeyM'], help: ['Slash'],
+  action: ['Space', 'Enter'], roll: ['ShiftLeft', 'ShiftRight'], view: ['KeyC'], invert: ['KeyI'], pause: ['Escape', 'KeyP'], leave: ['KeyQ'], menu: ['KeyT'], mute: ['KeyM'], help: ['Slash'],
 };
 const _held = new Set(), _pressed = new Set(), _stepPressed = new Set();
 let _inStep = false;
@@ -3505,6 +3508,13 @@ function show(next) {
   for (const id of ['title', 'paused', 'over', 'help']) $(id).classList.toggle('show', id === next || (id === 'over' && next === 'won'));
 }
 
+// Back to the main menu: the round is dropped, and a fresh sky flies behind the title.
+function toTitle() {
+  reset();
+  show('title');
+  sound(520, 0.08, 'triangle', 390, 0.06);
+}
+
 function startRound() {
   reset();
   _stepPressed.clear();               // the key that started the round is not its first move
@@ -3541,6 +3551,8 @@ function frame() {
     show('help');
   } else if ((state === 'title' || state === 'over' || state === 'won') && wasPressed('pause') && history.length > 1) {
     history.back();                                      // back to Game Vibes, which opened the game
+  } else if ((state === 'paused' || state === 'over' || state === 'won') && wasPressed('menu')) {
+    toTitle();
   } else if (state === 'title' || state === 'over' || state === 'won') {
     const kept = typeof screenInput === 'function' && [..._pressed].some(code => screenInput(code));
     if (!kept && (wasPressed('action') || wasClicked(0))) startRound();
