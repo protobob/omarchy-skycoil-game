@@ -1066,7 +1066,13 @@ function pickPlane(y = 0) {
 // Sound, synthesized so the game stays one file. Browsers allow it only after a key press or click.
 let _audio = null, _muted = saved.get('muted', false);
 // The soundtrack: Dancing Water, looping quietly under everything. It follows mute and stops while the window is hidden.
-const music = new Audio('music.ogg');
+// Loaded whole into memory first: Game Vibes' local server doesn't serve byte ranges, and without them
+// the browser can't seek in the track, so it could neither loop nor skip the silences.
+const music = new Audio();
+fetch('music.ogg').then(r => r.blob()).then(b => {
+  music.src = URL.createObjectURL(b);
+  if (_audio && !document.hidden) music.play().catch(() => {});
+}).catch(() => { music.src = 'music.ogg'; });
 music.loop = true; music.volume = 0.18; music.muted = _muted;
 // The track opens with 5 seconds of silence and closes with 3.5: skip both, so it starts at once and
 // loops without a long gap (and comes round again even if the browser's own looping lets it stop).
