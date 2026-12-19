@@ -371,7 +371,7 @@ function fForest(d, h) {
 // Faces follow the cube-map convention: direction = N + s·U + t·V on face [N, U, V].
 const CUBE = [[1, 0, 0, 0, 0, -1, 0, -1, 0], [-1, 0, 0, 0, 0, 1, 0, -1, 0], [0, 1, 0, 1, 0, 0, 0, 0, 1],
               [0, -1, 0, 1, 0, 0, 0, 0, -1], [0, 0, 1, 1, 0, 0, 0, -1, 0], [0, 0, -1, -1, 0, 0, 0, -1, 0]];
-const FG = 160, FV = FG + 1;
+const FG = 120, FV = FG + 1;
 const fRaw = new Float32Array(6 * FV * FV), fObj = new Float32Array(6 * FG * FG), fKind = new Uint8Array(6 * FG * FG);
 let fGx = 0, fGy = 0, fFace = 0;
 function fLocate(x, y, z) {
@@ -500,7 +500,16 @@ function ensureFantasy() {
   }
   fTerrain = new THREE.Mesh(tg, new THREE.ShaderMaterial({
     fog: false,
-    uniforms: { uTime: fUni.uTime, uHeat: { value: 0 }, uDens: { value: 0.008 }, uFog: { value: FAIR }, uMask: { value: fPaint() }, uVol: { value: F.volcano }, uSide: { value: new THREE.Vector3(0.5, 0.7, 0.3).normalize() } },
+    uniforms: { uTime: fUni.uTime, uHeat: { value: 0 }, uDens: { value: 0.008 }, uFog: { value: FAIR }, uMask: { value: fPaint() },
+      // Ground detail, baked once: fine grain, broad patches, finer grain, and lava streams round the volcano.
+      uNoise: { value: bakeCube(`
+        void main() {
+          vec3 d = normalize(vDir), V = normalize(vec3(${F.volcano.x}, ${F.volcano.y}, ${F.volcano.z}));
+          float vc = distance(d, V); vec3 t1 = normalize(cross(V, vec3(0.0, 1.0, 0.0))), t2 = cross(V, t1);
+          float az = atan(dot(d, t2), dot(d, t1));
+          float streak = smoothstep(0.66, 0.8, vnoise(vec3(cos(az) * 3.5, sin(az) * 3.5, vc * 7.0 + 2.0))) * smoothstep(0.2, 0.07, vc) * smoothstep(0.02, 0.04, vc);
+          gl_FragColor = vec4(vnoise(d * 160.0), vnoise(d * 45.0 + 3.0), vnoise(d * 300.0 + 7.0), streak);
+        }`, 1024) }, uVol: { value: F.volcano }, uSide: { value: new THREE.Vector3(0.5, 0.7, 0.3).normalize() } },
     vertexShader: `attribute float aH, aF; attribute vec3 aDir; varying float vH, vF, vDist; varying vec3 vDir, vN, vW;
       void main() {
         vDir = aDir; vH = aH; vF = aF;
@@ -508,13 +517,13 @@ function ensureFantasy() {
         vec4 mv = viewMatrix * w; vDist = -mv.z; gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: `
-      uniform samplerCube uMask; uniform float uTime, uHeat, uDens; uniform vec3 uFog, uVol, uSide;
+      uniform samplerCube uMask, uNoise; uniform float uTime, uHeat, uDens; uniform vec3 uFog, uVol, uSide;
       varying float vH, vF, vDist; varying vec3 vDir, vN, vW;
       ${NOISE_GLSL}
       void main() {
         vec3 d = normalize(vDir), up = -d, n = normalize(vN);
-        vec4 m = textureCube(uMask, d);
-        float h = vH, n1 = vnoise(d * 160.0), n2 = vnoise(d * 45.0 + 3.0), n3 = vnoise(d * 520.0 + 7.0);
+        vec4 m = textureCube(uMask, d), nz = textureCube(uNoise, d);
+        float h = vH, n1 = nz.r, n2 = nz.g, n3 = nz.b;
         // Grass, darker under the trees, with fields where the farms are.
         vec3 col = mix(vec3(0.15, 0.27, 0.08), vec3(0.27, 0.36, 0.12), n2 * 0.7 + n1 * 0.3);
         col = mix(col, vec3(0.07, 0.15, 0.06), vF * 0.85);
@@ -531,10 +540,7 @@ function ensureFantasy() {
         // The volcano: black rock, glowing streams of lava and a lava lake in the crater.
         float vc = distance(d, uVol);
         col = mix(col, vec3(0.1, 0.085, 0.08) * (0.7 + 0.6 * n2), smoothstep(0.3, 0.19, vc));
-        vec3 t1 = normalize(cross(uVol, vec3(0.0, 1.0, 0.0))), t2 = cross(uVol, t1);
-        float az = atan(dot(d, t2), dot(d, t1));
-        float streak = smoothstep(0.66, 0.8, vnoise(vec3(cos(az) * 3.5, sin(az) * 3.5, vc * 7.0 + 2.0))) * smoothstep(0.2, 0.07, vc) * smoothstep(0.02, 0.04, vc);
-        float lava = max(streak * (0.6 + 0.4 * n1), smoothstep(0.03, 0.022, vc));
+        float lava = max(nz.a * (0.6 + 0.4 * n1), smoothstep(0.03, 0.022, vc));
         // Roads, with bridges where they cross the rivers.
         col = mix(col, vec3(0.4, 0.33, 0.22) * (0.8 + 0.35 * n3), m.r);
         // Light: overhead from the sun in the middle, with a little slant so hills show their shape.
@@ -545,8 +551,10 @@ function ensureFantasy() {
         float water = max(smoothstep(0.0, -0.0012, h), m.g * (1.0 - m.r));
         float depth = clamp(-h / 0.03, 0.0, 1.0);
         vec3 wcol = mix(vec3(0.07, 0.25, 0.3), vec3(0.02, 0.08, 0.19), depth);
-        float ripple = vnoise(d * 300.0 + vec3(uTime * 0.25, uTime * 0.18, 0.0)) * vnoise(d * 170.0 - vec3(0.0, uTime * 0.2, uTime * 0.15));
-        wcol += vec3(0.45, 0.55, 0.6) * pow(ripple, 3.0) * 0.6;
+        if (water > 0.01) {   // glints drifting over the water (the noise cube, sampled twice, moving apart)
+          float ripple = textureCube(uNoise, d + vec3(uTime * 0.0008, uTime * 0.0006, 0.0)).b * textureCube(uNoise, d * 1.7 - vec3(0.0, uTime * 0.0007, uTime * 0.0005)).r;
+          wcol += vec3(0.45, 0.55, 0.6) * pow(ripple, 3.0) * 0.6;
+        }
         wcol = mix(wcol, vec3(0.42, 0.5, 0.5), smoothstep(-0.004, 0.0, h) * (0.4 + 0.4 * sin(uTime * 1.5 + n1 * 12.0)) * (1.0 - m.g) * 0.6);   // foam on the shore
         lit = mix(lit, wcol, water);
         lit *= min(1.0, 0.42 / max(dot(lit, vec3(0.3, 0.59, 0.11)), 1e-3));   // kept under the glow threshold
@@ -557,13 +565,13 @@ function ensureFantasy() {
         #include <colorspace_fragment>
       }`,
   }));
-  fTerrain.frustumCulled = false; fLand.add(fTerrain);
+  fTerrain.frustumCulled = false; fTerrain.renderOrder = 1; fLand.add(fTerrain);   // drawn last of the solid things, so what stands in front spares its pixels
 
   // ---- what stands on it ----
   const flat = g => { const n = g.index ? g.toNonIndexed() : g; n.deleteAttribute('uv'); n.computeVertexNormals(); return n; };
   const GBOX = flat(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)), GCYL = flat(new THREE.CylinderGeometry(1, 1, 1, 10).translate(0, 0.5, 0));
-  const GCYL6 = flat(new THREE.CylinderGeometry(1, 1, 1, 6).translate(0, 0.5, 0)), GCONE = flat(new THREE.ConeGeometry(1, 1, 10).translate(0, 0.5, 0));
-  const GCONE7 = flat(new THREE.ConeGeometry(1, 1, 7).translate(0, 0.5, 0)), GBLOB = flat(new THREE.IcosahedronGeometry(1, 0));
+  const GCYL6 = flat(new THREE.CylinderGeometry(1, 1, 1, 5, 1, true).translate(0, 0.5, 0)), GCONE = flat(new THREE.ConeGeometry(1, 1, 10).translate(0, 0.5, 0));
+  const GCONE7 = flat(new THREE.ConeGeometry(1, 1, 6).translate(0, 0.5, 0)), GBLOB = flat(new THREE.IcosahedronGeometry(1, 0));
   const GTAPER = flat(new THREE.CylinderGeometry(0.75, 1, 1, 12).translate(0, 0.5, 0)), GMILL = flat(new THREE.CylinderGeometry(0.6, 1, 1, 8).translate(0, 0.5, 0));
   const GPRISM = flat(new THREE.CylinderGeometry(0.5, 0.5, 1, 3).rotateX(-Math.PI / 2).scale(1 / 0.866, 1 / 0.75, 1).translate(0, 1 / 3, 0));
   const C = h => new THREE.Color(h), rng = fRng(1234), buf = fBuf();
@@ -671,7 +679,7 @@ function ensureFantasy() {
   {
     const TRUNK = C('#6a4a2e'), PINE = ['#2e5a32', '#36663a', '#3f6e36'].map(C), LEAF = ['#4a8a36', '#5a9a3c', '#6a9a38', '#548e32'].map(C), AUTUMN = ['#c08a2a', '#c8a030', '#a8502a'].map(C);
     let n = 0;
-    for (let t = 0; t < 70000 && n < 5200; t++) {
+    for (let t = 0; t < 70000 && n < 3800; t++) {
       _v.set(rng() * 2 - 1, rng() * 2 - 1, rng() * 2 - 1);
       const l = _v.lengthSq(); if (l > 1 || l < 0.01) continue;
       const d = _v.normalize().clone(), h = ground(d);
@@ -1270,8 +1278,8 @@ const NOISE_GLSL = `
       }
 `;
 // Draw a direction-keyed pattern into a cube texture once, so the world shells only sample it each frame.
-function bakeCube(mainGLSL) {
-  const bakeScene = new THREE.Scene(), cubeRT = new THREE.WebGLCubeRenderTarget(512, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+function bakeCube(mainGLSL, size = 512) {
+  const bakeScene = new THREE.Scene(), cubeRT = new THREE.WebGLCubeRenderTarget(size, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
   const bakeMat = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false,
     vertexShader: `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
