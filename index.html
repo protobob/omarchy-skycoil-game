@@ -1069,10 +1069,11 @@ let _audio = null, _muted = saved.get('muted', false);
 // Loaded whole into memory first: Game Vibes' local server doesn't serve byte ranges, and without them
 // the browser can't seek in the track, so it could neither loop nor skip the silences.
 const music = new Audio();
-fetch('music.ogg').then(r => r.blob()).then(b => {
+if (location.protocol.startsWith('http')) fetch('music.ogg').then(r => r.blob()).then(b => {
   music.src = URL.createObjectURL(b);
   if (_audio && !document.hidden) music.play().catch(() => {});
 }).catch(() => { music.src = 'music.ogg'; });
+else music.src = 'music.ogg';   // opened as a file, the browser seeks fine (and won't fetch)
 music.loop = true; music.volume = 0.18; music.muted = _muted;
 // The track opens with 5 seconds of silence and closes with 3.5: skip both, so it starts at once and
 // loops without a long gap (and comes round again even if the browser's own looping lets it stop).
@@ -1221,7 +1222,7 @@ let _helpFrom = 'title';
 // THE GAME — Skycoil: flying snakes inside a shrinking sphere of sky.
 // =============================================================================
 const R_START = 55, R_END = 24, MATCH_TIME = 240;
-const FIELD = 12, START_MASS = 20, PELLET_CAP = 8000, PELLETS_FIELD = 1500;
+const FIELD = 12, START_MASS = 20;
 const GRAV = 24;   // pulls a snake that leaps out of the sun back down
 const CRUISE = 12, BOOST = 22, TURN = 1.8, PATH_D = 0.25, PATH_N = 8192, MAX_SEGS = 480;
 const GROW_RATE = 8;
@@ -1262,18 +1263,16 @@ function nearGrid(g, x, y, z, fn) {
 // ---- world state ----
 let snakes = [], player, R, clock, camMode = saved.get('view', 'over') === 'first' ? 'first' : 'over', mouseOn = false, mouseDown = false;
 let mode = 'growth',   // the one mode: everyone grows on their own, takedowns steal length (the orb-eating Feast mode is gone)
-   invert = saved.get('invert', true), boostArmed = false, padX = 0, padY = 0, feedT = 0, eatTone = 0, eatT = 0, stepN = 0, endTimer = -1;
+   invert = saved.get('invert', true), boostArmed = false, padX = 0, padY = 0, feedT = 0, stepN = 0, endTimer = -1;
 const SEG_CAP = FIELD * MAX_SEGS + 64;
 const segX = new Float32Array(SEG_CAP), segY = new Float32Array(SEG_CAP), segZ = new Float32Array(SEG_CAP), segR = new Float32Array(SEG_CAP), segO = new Int16Array(SEG_CAP);
 let segN = 0;
-const segGrid = makeGrid(SEG_CAP), pelGrid = makeGrid(PELLET_CAP);
-const pX = new Float32Array(PELLET_CAP), pY = new Float32Array(PELLET_CAP), pZ = new Float32Array(PELLET_CAP), pV = new Float32Array(PELLET_CAP), pC = new Uint8Array(PELLET_CAP), pA = new Uint8Array(PELLET_CAP);
-let pFieldCount = 0;
+const segGrid = makeGrid(SEG_CAP);
 
 // ---- meshes ----
 const planetMeshes = [];
 const cloudAngle = { value: 0 };
-let spikeMesh, eyeWhite, cloudShell, puffs, spaceShell, earthGlobe, earthAir, moon, asteroids, sats, proteins, cellShell, nucleus, strandMesh, rungMesh, seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null, bloomPass = null;
+let spikeMesh, eyeWhite, cloudShell, puffs, spaceShell, earthGlobe, earthAir, moon, asteroids, sats, proteins, cellShell, nucleus, strandMesh, rungMesh, seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null, bloomPass = null;
 const plasmaTime = { value: 0 }, plasmaScale = { value: 400 }, heatAmp = { value: 1 };
 // Snake and food colours, kept apart from the sun's orange: warm hues burn white-hot instead
 // (yellow to cream, orange to near white), red turns rose, and the cool ones stay as they are.
@@ -1408,7 +1407,7 @@ const rings = [];
 const SPARK_N = 1600, spPos = new Float32Array(SPARK_N * 3), spVel = new Float32Array(SPARK_N * 3), spCol = new Float32Array(SPARK_N * 3), spLife = new Float32Array(SPARK_N);
 let spNext = 0;
 const LINES = 70, lnPos = new Float32Array(LINES * 6), lnSeed = [];
-let lineAlpha = 0, fovNow = 72, rollVis = 0, camQ = new THREE.Quaternion(), camP = new THREE.Vector3();
+let lineAlpha = 0, fovNow = 72, camQ = new THREE.Quaternion(), camP = new THREE.Vector3();
 
 // Noise for the baked world textures: value noise, fbm, and drifting cells (nearest two distances).
 const NOISE_GLSL = `
@@ -1983,11 +1982,6 @@ function build() {
   spikeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); spikeMesh.setColorAt(0, WHITE); spikeMesh.count = 0; spikeMesh.frustumCulled = false; spikeMesh.visible = false;
   scene.add(spikeMesh);
 
-  pelletMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshBasicMaterial(), PELLET_CAP);
-  pelletMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  pelletMesh.setColorAt(0, _c.set('#ffffff'));
-  pelletMesh.frustumCulled = false;
-  scene.add(pelletMesh);
 
   // Heads: a stretched sphere, two eyes and a glowing snout ring.
   const headGeo = new THREE.SphereGeometry(1, 20, 14), eyeGeo = new THREE.SphereGeometry(1, 12, 10);
@@ -2442,8 +2436,8 @@ function makeSnake(id, name) {
     id, name, alive: true, mass: START_MASS, r: radiusOf(START_MASS), n: segsOf(START_MASS),
     pos: new THREE.Vector3(), q: new THREE.Quaternion(), prevPos: new THREE.Vector3(), prevQ: new THREE.Quaternion(), ipos: new THREE.Vector3(), iq: new THREE.Quaternion(), yawT: 0, pitchT: 0, fwd: new THREE.Vector3(0, 0, -1),
     px: new Float32Array(PATH_N), py: new Float32Array(PATH_N), pz: new Float32Array(PATH_N), ph: 0, pc: 0,
-    c1, c2, air: false, vel: new THREE.Vector3(), boost: false, dropT: 0, rollT: 0, rollCd: 0, rollDir: 1, kills: 0, bank: 0, peak: START_MASS,
-    yaw: 0, pitch: 0, want: new THREE.Vector3(0, 0, -1), think: random() * 0.1, aggr: 0.3 + random() * 0.7, mode: 'eat', boostWant: false,
+    c1, c2, air: false, vel: new THREE.Vector3(), boost: false, dropT: 0, kills: 0, bank: 0, peak: START_MASS,
+    yaw: 0, pitch: 0, want: new THREE.Vector3(0, 0, -1), think: random() * 0.1, aggr: 0.3 + random() * 0.7, mode: 'wander', boostWant: false,
   };
 }
 function pathPush(s, x, y, z) { s.ph = (s.ph + 1) % PATH_N; s.px[s.ph] = x; s.py[s.ph] = y; s.pz[s.ph] = z; if (s.pc < PATH_N) s.pc++; }
@@ -2469,35 +2463,9 @@ function placeSnake(s) {
   s.want.copy(s.fwd);
 }
 
-// ---- pellets ----
-function addPellet(x, y, z, v, col) {
-  for (let i = 0; i < PELLET_CAP; i++) {
-    const k = (addPellet.next + i) % PELLET_CAP;
-    if (!pA[k]) { pA[k] = 1; pX[k] = x; pY[k] = y; pZ[k] = z; pV[k] = v; pC[k] = col; addPellet.next = k + 1; if (v <= 1) pFieldCount++; return k; }
-  }
-  return -1;
-}
-addPellet.next = 0;
-function killPellet(k) { if (pA[k]) { pA[k] = 0; if (pV[k] <= 1) pFieldCount--; } }
-function spawnFieldPellet() {
-  for (let t = 0; t < 10; t++) {
-    _v.set(random() * 2 - 1, random() * 2 - 1, random() * 2 - 1);
-    if (_v.lengthSq() > 1) continue;
-    _v.multiplyScalar(R * 0.94);
-    if (world === 'sky' && _v.length() < SUN_R + 2) continue;
-    if (world === 'fantasy' && (_v.length() < SUN_R + 2 || _v.length() > wallR(_v) - 1.5)) continue;
-    if (world === 'cave' && _v.length() > wallR(_v) - 1.5) continue;
-    if (world === 'cell' && (_v.length() < NUC_R + 2 || mitoHit(_v, 1.5))) continue;
-    if (world === 'space' && (_v.length() < EARTH_R + 2 || planetHit(_v, 2))) continue;
-    addPellet(_v.x, _v.y, _v.z, 1, Math.floor(random() * 8));
-    return;
-  }
-}
-
 // ---- the round ----
 function reset() {
   R = R_START; clock = MATCH_TIME; endTimer = -1; stepN = 0; roundTime = 0;
-  pA.fill(0); pFieldCount = 0; addPellet.next = 0;
   const names = (world === 'fantasy' ? DRAGON_NAMES : BOT_NAMES).slice();
   for (let i = names.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [names[i], names[j]] = [names[j], names[i]]; }
   snakes = [];
@@ -2506,7 +2474,6 @@ function reset() {
   if (world === 'space') moveMoon(0);
   for (const s of snakes) { placeSnake(s); s.prevPos.copy(s.pos); s.prevQ.copy(s.q); s.ipos.copy(s.pos); s.iq.copy(s.q); }
   player = snakes[0];
-  if (mode === 'feast') for (let i = 0; i < PELLETS_FIELD; i++) spawnFieldPellet();
   for (let i = 0; i < SPARK_N; i++) spLife[i] = 0;
   corpses.length = 0;
   for (let i = 0; i < MOTE_N; i++) { moteObj[i].on = false; mAlpha[i] = 0; mPos[i * 3 + 1] = 1e5; }
@@ -2606,7 +2573,6 @@ function applyWorld(w) {
   if (w === 'fantasy') ensureFantasy();
   if (w === 'cave') ensureCave();
   if (caveWall) caveWall.visible = w === 'cave';
-  pelletMesh.material.color.setScalar(w === 'cave' ? 0.1 : 1);   // in the dark the orbs are faint specks
   if (fLand) fLand.visible = w === 'fantasy';
   spikeMesh.visible = w === 'fantasy'; eyeWhite.color.set(w === 'fantasy' ? '#e8a020' : '#ffffff');
   eyeWhite.emissive.set(w === 'cave' ? '#ffb030' : '#000000');   // in the dark, eyes that shine
@@ -2665,12 +2631,6 @@ function kill(s, by, why) {
   if (!s.alive) return;
   s.alive = false;
   const k = Math.max(1, Math.round(s.r * 0.75 / PATH_D));
-  const drops = Math.max(4, Math.ceil(s.n / 2)), each = Math.max(1.2, s.mass * 0.8 / drops);
-  for (let d = 0; d < drops && mode === 'feast'; d++) {
-    const j = (s.ph - d * 2 * k + PATH_N * 4) % PATH_N;
-    if (d * 2 * k >= s.pc) break;
-    addPellet(s.px[j] + (random() - 0.5) * s.r * 2, s.py[j] + (random() - 0.5) * s.r * 2, s.pz[j] + (random() - 0.5) * s.r * 2, each, d % 2 ? s.c2 : s.c1);
-  }
   burst(s.pos.x, s.pos.y, s.pos.z, palCols[s.c1], 40, 12);
   // The body is handed to a corpse that unravels it over the next moment (see drawCorpses).
   const segs = [];
@@ -2821,22 +2781,8 @@ function botThink(s) {
     }
   }
 
-  // Food: value over distance, ahead counts more, death food most of all.
-  let best = -1, bk = -1;
-  for (let k = 0; k < PELLET_CAP; k++) {
-    if (!pA[k]) continue;
-    const dx = pX[k] - s.pos.x, dy = pY[k] - s.pos.y, dz = pZ[k] - s.pos.z, d2 = dx * dx + dy * dy + dz * dz;
-    if (d2 > 45 * 45) continue;
-    const d = Math.sqrt(d2) + 2, ahead = (dx * s.fwd.x + dy * s.fwd.y + dz * s.fwd.z) / d;
-    const sc = (pV[k] > 1 ? pV[k] * 3 : 1) * (1.6 + ahead) / d;
-    if (sc > best) { best = sc; bk = k; }
-  }
-  if (bk >= 0) {
-    s.want.set(pX[bk] - s.pos.x, pY[bk] - s.pos.y, pZ[bk] - s.pos.z).normalize();
-    s.mode = 'eat';
-    if (pV[bk] > 2 && s.mass > 26 && s.want.dot(s.fwd) > 0.8 && random() < 0.4 * s.aggr) s.boostWant = true;
-  } else {
-    // No food in sight: head for the most open air, preferring to keep going straight.
+  {
+    // Otherwise head for the most open air, preferring to keep going straight.
     let bestOpen = -1;
     for (let t = 0; t < 8; t++) {
       if (t === 0) _v2.copy(s.fwd); else _v2.randomDirection().addScaledVector(s.fwd, 1.2).normalize();
@@ -2924,15 +2870,9 @@ function update(dt) {
       s.pos.addScaledVector(s.fwd, spd * dt);
       if (!WORLDS[world].crash && s.pos.length() > R) { s.air = true; s.vel.copy(s.fwd).multiplyScalar(spd * 1.15); splash(s, true); }
     }
-    if (s.rollT > 0) { s.rollT -= dt; if (!s.air) { _v.set(1, 0, 0).applyQuaternion(s.q); s.pos.addScaledVector(_v, s.rollDir * 16 * dt); } }
-    s.rollCd -= dt;
     if (s.boost) {
       s.dropT -= dt;
-      if (s.dropT <= 0) {
-        s.dropT = 0.22; s.mass -= 1;
-        const j = (s.ph - s.n * Math.max(1, Math.round(s.r * 0.75 / PATH_D)) + PATH_N * 4) % PATH_N;
-        if (mode === 'feast') addPellet(s.px[j], s.py[j], s.pz[j], 1, s.c1);
-      }
+      if (s.dropT <= 0) { s.dropT = 0.22; s.mass -= 1; }   // boosting burns length
     }
     const lx = s.px[s.ph], ly = s.py[s.ph], lz = s.pz[s.ph];
     const dd = Math.hypot(s.pos.x - lx, s.pos.y - ly, s.pos.z - lz);
@@ -2982,41 +2922,6 @@ function update(dt) {
       return false;
     });
     if (hitBy >= 0) kill(s, snakes[hitBy], 'body');
-  }
-
-  // Eating, with a little suction.
-  if (stepN % 4 === 1) buildGrid(pelGrid, PELLET_CAP, pX, pY, pZ, i => pA[i] === 1);
-  for (const s of snakes) {
-    if (!s.alive) continue;
-    const reach = s.r + 0.9, suck = s.r + 4;
-    nearGrid(pelGrid, s.pos.x, s.pos.y, s.pos.z, k => {
-      if (!pA[k]) return false;
-      const dx = s.pos.x - pX[k], dy = s.pos.y - pY[k], dz = s.pos.z - pZ[k], d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < reach * reach) {
-        s.mass += pV[k];
-        if (s === player) {
-          eatTone = eatT > 0 ? Math.min(eatTone + 1, 14) : 0; eatT = 0.5;
-          sound(520 * Math.pow(2, eatTone / 12), 0.05, 'triangle', 700 * Math.pow(2, eatTone / 12), pV[k] > 1 ? 0.07 : 0.035);
-        }
-        killPellet(k);
-      } else if (d2 < suck * suck) {
-        const d = Math.sqrt(d2), m = Math.min(1, 22 * dt / d);
-        pX[k] += dx * m; pY[k] += dy * m; pZ[k] += dz * m;
-      }
-      return false;
-    });
-  }
-  eatT -= dt;
-
-  // Keep the sky stocked, and let the closing edge swallow what it passes.
-  if (stepN % 6 === 0) {
-    const land = world === 'fantasy' || world === 'cave', low = (R * 0.75) ** 2;
-    for (let k = 0; k < PELLET_CAP; k++) {
-      if (!pA[k]) continue;
-      const d2 = pX[k] * pX[k] + pY[k] * pY[k] + pZ[k] * pZ[k];
-      if (d2 > R * R || (land && d2 > low && Math.sqrt(d2) > wallR(_v.set(pX[k], pY[k], pZ[k])) - 0.4)) killPellet(k);
-    }
-    for (let i = 0; i < 24 && mode === 'feast' && pFieldCount < PELLETS_FIELD; i++) spawnFieldPellet();
   }
 
   score = player.alive ? player.mass : score;
@@ -3351,7 +3256,6 @@ function draw(dt, alpha = 1) {
     const h = heads[s.id];
     h.visible = !(s === player && camMode === 'first');
     h.position.copy(s.ipos); h.quaternion.copy(s.iq);
-    if (s.rollT > 0) { _q.setFromAxisAngle(AX_Z, (1 - s.rollT / 0.45) * Math.PI * 2 * -s.rollDir); h.quaternion.multiply(_q); }
     s.gulp = Math.max(0, (s.gulp ?? 0) - dt * 1.5);
     h.scale.setScalar(s.r * 1.15 * (1 + s.gulp));
     // Wings beat steadily, quicker and wider on a boost; each snake keeps its own rhythm.
@@ -3441,17 +3345,6 @@ function draw(dt, alpha = 1) {
   bodyMesh.count = n;
   bodyMesh.instanceMatrix.needsUpdate = true;
   if (bodyMesh.instanceColor) bodyMesh.instanceColor.needsUpdate = true;
-
-  // Pellets twinkle. Only the live ones are drawn, packed at the front, and only that much is sent to the GPU.
-  let pn = 0;
-  for (let k = 0; k < PELLET_CAP; k++) {
-    if (!pA[k]) continue;
-    const sz = (pV[k] > 1 ? 0.35 + Math.sqrt(pV[k]) * 0.16 : 0.3) * (1 + 0.2 * Math.sin(tNow * 4 + k));
-    _m.makeRotationY(tNow + k).scale(_s.setScalar(sz)).setPosition(pX[k], pY[k], pZ[k]);
-    pelletMesh.setMatrixAt(pn, _m); pelletMesh.setColorAt(pn, palCols[pC[k]]); pn++;
-  }
-  pelletMesh.count = pn;
-  for (const at of [pelletMesh.instanceMatrix, pelletMesh.instanceColor]) { at.clearUpdateRanges(); at.addUpdateRange(0, pn * at.itemSize); at.needsUpdate = true; }
 
   // Bubbles rise and wobble, fading as they pop.
   const bp = state === 'paused' ? 0 : dt;
@@ -3553,10 +3446,9 @@ function draw(dt, alpha = 1) {
   const p = player;
   if (p) {
     camQ.slerp(p.iq, 1 - Math.exp(-(camMode === 'first' ? 20 : 9) * dt));
-    rollVis = p.rollT > 0 ? (1 - p.rollT / 0.45) * Math.PI * 2 * -p.rollDir : 0;
     camera.quaternion.copy(camQ);
     // Lean into turns.
-    _q.setFromAxisAngle(AX_Z, p.yaw * (camMode === 'first' ? 0.25 : 0.12) + rollVis); camera.quaternion.multiply(_q);
+    _q.setFromAxisAngle(AX_Z, p.yaw * (camMode === 'first' ? 0.25 : 0.12)); camera.quaternion.multiply(_q);
     if (camMode === 'first') {
       _v.set(0, p.r * 0.45, -p.r * 0.2).applyQuaternion(camQ);
       camP.copy(p.ipos).add(_v);
@@ -3691,7 +3583,7 @@ function endRound(won, { title, detail } = {}) {
   if (state !== 'playing') return;
   // A first round that scored nothing sets no best worth cheering.
   const isBest = BEST_IS === 'lower' ? won && (best === null || score < best) : score > (best ?? 0);
-  if (isBest) { best = score; saved.set('best', best); $('best').textContent = formatScore(best); }
+  if (isBest) { best = score; $('best').textContent = formatScore(best); }   // saved per world by finish()
   $('over-title').textContent = title ?? (won ? 'YOU WIN' : 'GAME OVER');
   $('over-detail').textContent = detail ?? `Score ${formatScore(score)}`;
   $('over-best').textContent = isBest ? 'New best!' : '';
