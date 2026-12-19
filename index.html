@@ -60,7 +60,7 @@
   <h1>SKYCOIL</h1>
   <p>Fly, grow long, and make the other snakes crash into you. Take one down and its length is yours.</p>
   <p>Last snake flying wins, or the longest when the sky closes in.</p>
-  <p><span class="key">Mouse</span> or <span class="key">WASD</span> to steer · <span class="key">Space</span> or <span class="key">click</span> to boost · <span class="key">Shift</span> barrel roll · <span class="key">C</span> camera</p>
+  <p><span class="key">Mouse</span> or <span class="key">WASD</span> to steer · <span class="key">Space</span> or <span class="key">click</span> to boost · <span class="key">Q E</span> / <span class="key">L1 R1</span> roll · <span class="key">C</span> camera</p>
   <p>World: <span class="key">↑</span> <span class="key" id="world-pick">SUN</span> <span class="key">↓</span> <span class="dim" id="world-desc"></span></p>
   <p id="fly-line">Press <span class="key">Space</span> to fly</p>
   <p class="dim">? for all controls</p>
@@ -89,7 +89,7 @@
     <tr><td class="key">I</td><td>Invert up and down on or off</td></tr>
     <tr><td class="key">A D / ← →</td><td>Turn left, right</td></tr>
     <tr><td class="key">Space / click</td><td>Boost (burns length)</td></tr>
-    <tr><td class="key">Shift</td><td>Barrel roll: a quick sideways dodge</td></tr>
+    <tr><td class="key">Q E / L1 R1</td><td>Roll: turn the snake about its own length, for as long as you hold it</td></tr>
     <tr><td class="key">The surface</td><td>Sun and Ocean: fly through it to leap out, then dive back in (boost first to leap higher). Sky: the Earth is solid, and the little sun in the middle burns. Cavern: the rock wall and its stalactites are solid. Fantasy: the land and all that stands on it is solid, and so is the sun</td></tr>
     <tr><td class="key">C</td><td>Over-the-head or first-person view</td></tr>
     <tr><td class="key">Gamepad</td><td>Left stick steer · A boost · LB/RB roll · Y camera · Back invert · Start pause</td></tr>
@@ -1030,7 +1030,7 @@ addEventListener('resize', () => {
 // frame for the screens, and once per simulation step inside update(), so a press is never lost or doubled.
 const ACTIONS = {
   left: ['ArrowLeft', 'KeyA'], right: ['ArrowRight', 'KeyD'], up: ['ArrowUp', 'KeyW'], down: ['ArrowDown', 'KeyS'],
-  action: ['Space', 'Enter'], roll: ['ShiftLeft', 'ShiftRight'], view: ['KeyC'], invert: ['KeyI'], pause: ['Escape', 'KeyP'], leave: ['KeyQ'], menu: ['KeyT'], mute: ['KeyM'], help: ['Slash'],
+  action: ['Space', 'Enter'], rollL: ['KeyQ', 'PadL1'], rollR: ['KeyE', 'PadR1'], view: ['KeyC'], invert: ['KeyI'], pause: ['Escape', 'KeyP'], leave: ['KeyQ'], menu: ['KeyT'], mute: ['KeyM'], help: ['Slash'],
 };
 const _held = new Set(), _pressed = new Set(), _stepPressed = new Set();
 let _inStep = false;
@@ -2879,7 +2879,7 @@ function update(dt) {
     player.yawT = yaw; player.pitchT = pitch;
     if (!isHeld('action') && !mouseDown) boostArmed = true;   // the key that started the round is not a boost
     player.boost = boostArmed && (isHeld('action') || (mouseDown && mouseOn)) && player.mass > 12;
-    if (wasPressed('roll') && player.rollCd <= 0) { player.rollT = 0.45; player.rollCd = 1.4; player.rollDir = yaw > 0 ? -1 : 1; sound(300, 0.25, 'triangle', 900, 0.06); }
+    player.rollIn = (isHeld('rollL') ? 1 : 0) - (isHeld('rollR') ? 1 : 0);   // turning the snake about its own length, while held
   }
   if (wasPressed('view')) { camMode = camMode === 'first' ? 'over' : 'first'; saved.set('view', camMode); }
 
@@ -2902,6 +2902,8 @@ function update(dt) {
     const turn = TURN * (1 - Math.min(0.35, (s.r - 0.5) * 0.14));
     _q.setFromAxisAngle(AX_Y, s.yaw * turn * dt); s.q.multiply(_q);
     _q.setFromAxisAngle(AX_X, s.pitch * turn * dt); s.q.multiply(_q);
+    s.roll = THREE.MathUtils.damp(s.roll ?? 0, s.rollIn ?? 0, 8, dt);
+    if (s.roll) { _q.setFromAxisAngle(AX_Z, s.roll * 2.6 * dt); s.q.multiply(_q); }
     s.q.normalize();
     s.fwd.set(0, 0, -1).applyQuaternion(s.q);
     const spd = s.boost ? BOOST : CRUISE;
@@ -3222,7 +3224,7 @@ function pollPad() {
   const flick = state === 'playing' ? 0 : padX > 0.6 ? 1 : padX < -0.6 ? -1 : 0;
   if (flick && flick !== pollPad.flick) { const code = flick > 0 ? 'ArrowRight' : 'ArrowLeft'; dispatchEvent(new KeyboardEvent('keydown', { code, key: code })); dispatchEvent(new KeyboardEvent('keyup', { code, key: code })); }
   pollPad.flick = flick;
-  const map = [[12, 'ArrowUp'], [13, 'ArrowDown'], [0, 'Space'], [9, 'Escape'], [4, 'ShiftLeft'], [5, 'ShiftLeft'], [3, 'KeyC'], [7, 'Space'], [8, 'KeyI'], [14, 'ArrowLeft'], [15, 'ArrowRight']];
+  const map = [[12, 'ArrowUp'], [13, 'ArrowDown'], [0, 'Space'], [9, 'Escape'], [4, 'PadL1'], [5, 'PadR1'], [3, 'KeyC'], [7, 'Space'], [8, 'KeyI'], [14, 'ArrowLeft'], [15, 'ArrowRight']];
   for (const [b, code] of map) {
     const down = !!pad?.buttons[b]?.pressed, key = b + code;
     if (down && !_pads.has(key)) { _pads.add(key); dispatchEvent(new KeyboardEvent('keydown', { code, key: code })); }
