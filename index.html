@@ -750,9 +750,9 @@ function build() {
         void main() {
           vec3 d = normalize(vDir); float ca = cos(uCloudA), sa = sin(uCloudA);
           vec2 c = textureCube(uClouds, vec3(ca * d.x - sa * d.z, d.y, sa * d.x + ca * d.z)).rg;
-          vec3 col = mix(vec3(0.62, 0.5, 0.56), vec3(1.0, 0.86, 0.76), c.g);   // thin edges lavender, thick cores lit peach
+          vec3 col = mix(vec3(0.46, 0.38, 0.44), vec3(0.72, 0.6, 0.54), c.g);   // thin edges lavender, thick cores lit peach (kept under the glow threshold)
           float veil = (1.0 - exp(-pow(uDens * vDist, 2.0))) * 0.45;
-          gl_FragColor = vec4(mix(col, uFog, veil) * 0.92, c.r * 0.82 * (1.0 - 0.5 * uHeat));
+          gl_FragColor = vec4(mix(col, uFog, veil), c.r * 0.82 * (1.0 - 0.5 * uHeat));
           #include <colorspace_fragment>
         }`,
     }));
