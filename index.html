@@ -804,13 +804,13 @@ function build() {
     // The little sun: the Sun world's surface shader on a small ball, a soft halo, and its light.
     sunBall = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), new THREE.ShaderMaterial({
       vertexShader: skyShell.material.vertexShader, fragmentShader: skyShell.material.fragmentShader, fog: false,
-      uniforms: { uTime: plasmaTime, uHeat: { value: 0.9 }, uSun: { value: skyShell.material.uniforms.uSun.value }, uFog: { value: DAWN }, uDens: { value: 0 } },
+      uniforms: { uTime: plasmaTime, uHeat: { value: 0.45 }, uSun: { value: skyShell.material.uniforms.uSun.value }, uFog: { value: DAWN }, uDens: { value: 0 } },
     }));
     sunBall.scale.setScalar(SUN_R);
     const hc = document.createElement('canvas'); hc.width = hc.height = 128;
     { const g = hc.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64); gr.addColorStop(0, 'rgba(255,220,170,1)'); gr.addColorStop(0.25, 'rgba(255,170,90,0.55)'); gr.addColorStop(1, 'rgba(255,120,60,0)'); g.fillStyle = gr; g.fillRect(0, 0, 128, 128); }
-    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(hc), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false }));
-    halo.scale.setScalar(7); sunBall.add(halo);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(hc), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false, opacity: 0.4 }));
+    halo.scale.setScalar(4.5); sunBall.add(halo);
     sunLight = new THREE.PointLight('#ffc890', 0.9, 0, 0);
     sunBall.add(sunLight);
     scene.add(sunBall);
