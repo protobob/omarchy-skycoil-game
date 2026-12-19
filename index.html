@@ -48,7 +48,7 @@
 <body>
 <div id="hud">
   <div><div><span class="big" id="score">0</span> <span class="dim">LENGTH</span></div><div class="dim">BEST <span id="best">—</span></div><div class="dim">TIME <span id="time">0:00.0</span> · FASTEST <span id="best-time">—</span></div><div id="feed"></div></div>
-  <div id="top"><span id="mode-name">FEAST</span> · <span id="clock">4:00</span> · <span id="alive">12</span> ALIVE</div>
+  <div id="top"><span id="mode-name">SUN</span> · <span id="clock">4:00</span> · <span id="alive">12</span> ALIVE</div>
   <div id="board"></div>
 </div>
 <div id="fps" class="dim"></div>
@@ -58,11 +58,10 @@
 
 <div id="title" class="screen show"><div>
   <h1>SKYCOIL</h1>
-  <p>Fly, eat the glowing orbs, grow long, and make the other snakes crash into you.</p>
+  <p>Fly, grow long, and make the other snakes crash into you. Take one down and its length is yours.</p>
   <p>Last snake flying wins, or the longest when the sky closes in.</p>
   <p><span class="key">Mouse</span> or <span class="key">WASD</span> to steer · <span class="key">Space</span> or <span class="key">click</span> to boost · <span class="key">Shift</span> barrel roll · <span class="key">C</span> camera</p>
   <p>World: <span class="key">↑</span> <span class="key" id="world-pick">SUN</span> <span class="key">↓</span> <span class="dim" id="world-desc"></span></p>
-  <p>Mode: <span class="key">←</span> <span class="key" id="mode-pick">FEAST</span> <span class="key">→</span> <span class="dim" id="mode-desc"></span></p>
   <p>Press <span class="key">Space</span> to fly</p>
   <p class="dim">? for all controls</p>
 </div></div>
@@ -1219,7 +1218,6 @@ const R_START = 55, R_END = 24, MATCH_TIME = 240;
 const FIELD = 12, START_MASS = 20, PELLET_CAP = 8000, PELLETS_FIELD = 1500;
 const GRAV = 24;   // pulls a snake that leaps out of the sun back down
 const CRUISE = 12, BOOST = 22, TURN = 1.8, PATH_D = 0.25, PATH_N = 8192, MAX_SEGS = 480;
-const MODES = { feast: { name: 'FEAST', desc: 'eat the orbs to grow' }, growth: { name: 'GROWTH', desc: 'no food: everyone grows fast on their own, takedowns steal length' } };
 const GROW_RATE = 8;
 // The speedrun clock: how fast you clear a round, by being the last one flying. Each world and mode keeps its fastest clear.
 let roundTime = 0, bestTime = null;
@@ -1257,7 +1255,8 @@ function nearGrid(g, x, y, z, fn) {
 
 // ---- world state ----
 let snakes = [], player, R, clock, camMode = saved.get('view', 'over') === 'first' ? 'first' : 'over', mouseOn = false, mouseDown = false;
-let mode = saved.get('mode', 'feast') === 'growth' ? 'growth' : 'feast', invert = saved.get('invert', true), boostArmed = false, padX = 0, padY = 0, feedT = 0, eatTone = 0, eatT = 0, stepN = 0, endTimer = -1;
+let mode = 'growth',   // the one mode: everyone grows on their own, takedowns steal length (the orb-eating Feast mode is gone)
+   invert = saved.get('invert', true), boostArmed = false, padX = 0, padY = 0, feedT = 0, eatTone = 0, eatT = 0, stepN = 0, endTimer = -1;
 const SEG_CAP = FIELD * MAX_SEGS + 64;
 const segX = new Float32Array(SEG_CAP), segY = new Float32Array(SEG_CAP), segZ = new Float32Array(SEG_CAP), segR = new Float32Array(SEG_CAP), segO = new Int16Array(SEG_CAP);
 let segN = 0;
@@ -1299,10 +1298,10 @@ const WORLD_COLS = {
 const heads = [], flukes = [], spades = [], palCols = WORLD_COLS.sun.map(c => c.clone()), palCss = palCols.map(c => '#' + c.getHexString());
 // The worlds: everything that differs between flying through the sun and swimming through the ocean.
 const WORLDS = {
-  sun: { name: 'SUN', desc: 'fly through glowing plasma', fog: PLASMA, sky: '#fff0dc', ground: '#c0501a', light: '#fff4e4', corona: [1, 0.45, 0.1], tint: [0.16, 0.035, 0],
+  sun: { name: 'SUN', desc: 'fly through glowing plasma, and leap out of it and dive back in', fog: PLASMA, sky: '#fff0dc', ground: '#c0501a', light: '#fff4e4', corona: [1, 0.45, 0.1], tint: [0.16, 0.035, 0],
          motesA: [1, 0.32, 0.04], motesB: [1, 0.8, 0.45], blobsA: [1, 0.32, 0.04], blobsB: [1, 0.8, 0.45], bubble: 0, moteSize: 0.45, glow: 'var(--yellow)',
          splash: [new THREE.Color(1, 0.55, 0.12), new THREE.Color(1, 0.85, 0.55)], wake: null, beat: 1 },
-  ocean: { name: 'OCEAN', desc: 'swim through deep water', fog: WATER, sky: '#d8f4ff', ground: '#0a4060', light: '#e8f8ff', corona: [0.35, 0.65, 1], tint: [0, 0.05, 0.08],
+  ocean: { name: 'OCEAN', desc: 'swim through deep water, and leap out of it and dive back in', fog: WATER, sky: '#d8f4ff', ground: '#0a4060', light: '#e8f8ff', corona: [0.35, 0.65, 1], tint: [0, 0.05, 0.08],
          motesA: [0.55, 0.85, 1], motesB: [0.9, 1, 1], blobsA: [0.05, 0.35, 0.4], blobsB: [0.2, 0.6, 0.55], bubble: 1, moteSize: 0.7, glow: 'var(--cyan)',
          splash: [new THREE.Color(0.85, 0.97, 1), new THREE.Color(0.5, 0.85, 1)], wake: new THREE.Color(0.8, 0.95, 1), beat: 0.6 },
   sky: { name: 'SKY', desc: 'fly the dawn sky inside the Earth', fog: DAWN, sky: '#ffe2cc', ground: '#6a78a8', light: '#ffd8b4', corona: [1, 0.6, 0.4], tint: [0.08, 0.03, 0.05],
@@ -3012,19 +3011,18 @@ function update(dt) {
 function toggleInvert() { invert = !invert; saved.set('invert', invert); feed(invert ? 'Inverted: up dips the nose' : 'Not inverted: up raises the nose'); }
 function screenInput(code) {
   if (ACTIONS.invert.includes(code)) { toggleInvert(); return true; }
-  if (state === 'title' && (ACTIONS.left.includes(code) || ACTIONS.right.includes(code))) { setMode(mode === 'feast' ? 'growth' : 'feast'); sound(660, 0.06, 'triangle', 880, 0.06); return true; }
   if (state === 'title' && (ACTIONS.up.includes(code) || ACTIONS.down.includes(code))) { const d = ACTIONS.up.includes(code) ? 1 : -1; setWorld(WORLD_ORDER[(WORLD_ORDER.indexOf(world) + d + WORLD_ORDER.length) % WORLD_ORDER.length]); sound(520, 0.08, 'triangle', 780, 0.06); return true; }
   return false;
 }
-// Each mode keeps its own best.
+// Each world keeps its own best.
 function setMode(m) {
-  mode = m; if (!FIXED_SEED) saved.set('mode', m);
-  best = saved.get(bestKey(m), m === 'feast' && world === 'sun' ? saved.get('best', null) : null);
+  mode = m;
+  best = saved.get(bestKey(m), null);
   $('best').textContent = best === null ? '—' : formatScore(best);
   bestTime = saved.get(bestKey(m) + '-clear', null);
   $('best-time').textContent = bestTime === null ? '—' : fmtTime(bestTime);
   if (state === 'title' && snakes.length) reset();   // the sky behind the title shows the mode
-  $('mode-pick').textContent = MODES[m].name; $('mode-desc').textContent = MODES[m].desc; $('mode-name').textContent = MODES[m].name;
+  $('mode-name').textContent = WORLDS[world].name;
 }
 function finish(won, opts) {
   if (opts.clear) opts.detail += ` · cleared in ${fmtTime(roundTime)}`;
