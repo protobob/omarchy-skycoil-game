@@ -180,11 +180,21 @@ const scene = new THREE.Scene();
 const PLASMA = new THREE.Color().setRGB(0.26, 0.06, 0.012), WATER = new THREE.Color().setRGB(0.012, 0.075, 0.11), DAY = new THREE.Color().setRGB(0.22, 0.4, 0.62), DAWN = new THREE.Color().setRGB(0.72, 0.46, 0.38);
 const SUN_R = 3.2;   // the Sky world's little sun, burning at the centre
 const VOID = new THREE.Color().setRGB(0.004, 0.005, 0.012);       // the Space world's black
-const EARTH_R = 7, MOON_R = 2.4, AST_N = 1100, SAT_N = 22;
+const EARTH_R = 7, MOON_R = 1.5, AST_N = 1100, SAT_N = 22;
 const SPACE_SUN = new THREE.Vector3(6, 15, 8).normalize();        // the same way the scene's light shines from
 const moonPos = new THREE.Vector3(0, 0, 40);
 // The Moon swings round on a tilted orbit near the edge, as a function of match time.
-function moveMoon(t) { const a = t * 0.11 + 0.8, r = (R ?? R_START) * 0.76; moonPos.set(Math.cos(a) * r, Math.sin(a) * r * 0.26, Math.sin(a) * r * 0.966); }
+const venusPos = new THREE.Vector3(), marsPos = new THREE.Vector3();
+// Solid bodies other than the Earth: the Moon, close in, and Venus and Mars drifting out at the edge.
+const PLANETS = [{ id: 'moon', name: 'the Moon', pos: moonPos, r: MOON_R }, { id: 'venus', name: 'Venus', pos: venusPos, r: 1.7 }, { id: 'mars', name: 'Mars', pos: marsPos, r: 1.3 }];
+function planetHit(p, pad) { for (const b of PLANETS) if (p.distanceTo(b.pos) < b.r + pad) return b; return null; }
+// They swing round on tilted orbits, as a function of match time.
+function moveMoon(t) {
+  const rr = R ?? R_START, a = t * 0.13 + 0.8, r = Math.max(EARTH_R + 7, rr * 0.42);
+  moonPos.set(Math.cos(a) * r, Math.sin(a) * r * 0.26, Math.sin(a) * r * 0.966);
+  const av = t * 0.05 + 2.6, rv = rr * 0.86; venusPos.set(Math.cos(av) * rv * 0.94, Math.sin(av * 0.7) * rv * 0.34, Math.sin(av) * rv * 0.94);
+  const am = -t * 0.04 + 4.4, rm = rr * 0.87; marsPos.set(Math.sin(am) * rm * 0.9, Math.cos(am) * rm * 0.43, Math.cos(am + 0.6) * rm * 0.9).setLength(rm);
+}
 const CYTO = new THREE.Color().setRGB(0.006, 0.024, 0.026);   // the Cell world's cytoplasm
 const NUC_R = 6, MITO_N = 8, MITO_R = 1.15, MITO_H = 1.6;     // nucleus radius; mitochondria count, radius, half-length
 const mitos = [];
@@ -337,6 +347,53 @@ function noise(seconds = 0.15, volume = 0.2, tone = 2000) {
   source.start(t);
 }
 
+// Mission control on the radio: a Quindar beep, a few seconds of muffled, band-limited "speech"
+// (a buzzing voice through moving vowel formants, in syllables and words), and the closing beep.
+function radioChatter(vol = 0.06) {
+  if (_muted || _audio?.state !== 'running') return;
+  const ctx = _audio, t0 = ctx.currentTime + 0.02;
+  const out = ctx.createGain(); out.gain.value = vol;
+  const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 450;
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600;
+  const crush = ctx.createWaveShaper(), curve = new Float32Array(256);
+  for (let i = 0; i < 256; i++) { const x = i / 128 - 1; curve[i] = Math.tanh(x * 3); }
+  crush.curve = curve;
+  crush.connect(hp).connect(lp).connect(out).connect(outBus());
+  const beep = (at, f) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(0.35, at + 0.01); g.gain.setValueAtTime(0.35, at + 0.22); g.gain.linearRampToValueAtTime(0, at + 0.25); o.connect(g).connect(lp); o.start(at); o.stop(at + 0.26); };
+  beep(t0, 2525);
+  // The voice: a buzz with a wandering pitch, through two formant filters that jump from vowel to vowel.
+  const v0 = t0 + 0.4, male = Math.random() < 0.6, base = male ? 105 + Math.random() * 25 : 180 + Math.random() * 30;
+  const osc = ctx.createOscillator(); osc.type = 'sawtooth';
+  const f1 = ctx.createBiquadFilter(), f2 = ctx.createBiquadFilter(); f1.type = f2.type = 'bandpass'; f1.Q.value = 6; f2.Q.value = 9;
+  const amp = ctx.createGain(); amp.gain.value = 0;
+  osc.connect(f1).connect(amp); osc.connect(f2).connect(amp); amp.connect(crush);
+  const hissBuf = ctx.createBuffer(1, ctx.sampleRate * 0.4, ctx.sampleRate), hd = hissBuf.getChannelData(0);
+  for (let i = 0; i < hd.length; i++) hd[i] = Math.random() * 2 - 1;
+  const VOW = [[730, 1090], [530, 1840], [270, 2290], [570, 840], [300, 870], [660, 1720], [490, 1350]];
+  let t = v0;
+  const words = 4 + Math.floor(Math.random() * 7);
+  for (let w = 0; w < words; w++) {
+    const syl = 1 + Math.floor(Math.random() * 3);
+    for (let k = 0; k < syl; k++) {
+      const d = 0.09 + Math.random() * 0.12, [a, b] = VOW[Math.floor(Math.random() * VOW.length)];
+      f1.frequency.setTargetAtTime(a, t, 0.015); f2.frequency.setTargetAtTime(b, t, 0.015);
+      osc.frequency.setTargetAtTime(base * (1 + (Math.random() - 0.5) * 0.25) * (w === words - 1 ? 0.88 : 1), t, 0.03);
+      amp.gain.setTargetAtTime(1.6, t, 0.012); amp.gain.setTargetAtTime(0.25, t + d * 0.7, 0.02);
+      if (Math.random() < 0.55) {   // a consonant: a short hiss at the start of the syllable
+        const n = ctx.createBufferSource(), nf = ctx.createBiquadFilter(), ng = ctx.createGain();
+        n.buffer = hissBuf; nf.type = 'bandpass'; nf.frequency.value = 2000 + Math.random() * 1500; nf.Q.value = 1.5;
+        ng.gain.setValueAtTime(0.25, t); ng.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+        n.connect(nf).connect(ng).connect(crush); n.start(t); n.stop(t + 0.07);
+      }
+      t += d;
+    }
+    amp.gain.setTargetAtTime(0, t, 0.02);
+    t += 0.06 + Math.random() * (Math.random() < 0.2 ? 0.35 : 0.1);
+  }
+  osc.start(v0); osc.stop(t + 0.1);
+  beep(t + 0.15, 2475);
+}
+
 // A water splash: a burst of spray (noise with a falling filter) and a scatter of bubbly blips.
 // It happens at the surface, so it skips the underwater muffle. Diving in is deeper and gulpier.
 function splashSound(out, vol = 1, pan = 0) {
@@ -430,6 +487,7 @@ const pX = new Float32Array(PELLET_CAP), pY = new Float32Array(PELLET_CAP), pZ =
 let pFieldCount = 0;
 
 // ---- meshes ----
+const planetMeshes = [];
 let spaceShell, earthGlobe, earthAir, moon, asteroids, sats, proteins, cellShell, nucleus, strandMesh, rungMesh, seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null;
 const plasmaTime = { value: 0 }, plasmaScale = { value: 400 }, heatAmp = { value: 1 };
 // Snake and food colours, kept apart from the sun's orange: warm hues burn white-hot instead
@@ -840,6 +898,32 @@ function build() {
         g *= 1.0 - 0.15 * smoothstep(0.3, 0.0, c2.x) + 0.12 * smoothstep(0.05, 0.0, abs(c2.x - 0.3));
         gl_FragColor = vec4(vec3(g), 1.0);
       }`);
+    const venusTex = bakeCube(`
+      void main() {
+        vec3 d = normalize(vDir);
+        float sw = fbm(vec3(d.x * 2.0, d.y * 9.0 + fbm(d * 3.0) * 3.0, d.z * 2.0));
+        vec3 c = mix(vec3(0.82, 0.7, 0.45), vec3(0.98, 0.92, 0.75), sw);
+        gl_FragColor = vec4(c, 1.0);
+      }`);
+    const marsTex = bakeCube(`
+      void main() {
+        vec3 d = normalize(vDir);
+        vec3 c = mix(vec3(0.72, 0.33, 0.16), vec3(0.85, 0.48, 0.26), fbm(d * 5.0));
+        c *= mix(1.0, 0.55, smoothstep(0.5, 0.65, fbm(d * 2.2 + 8.0)));
+        vec2 k = cells(d * 9.0, 0.0); c *= 1.0 - 0.15 * smoothstep(0.3, 0.0, k.x);
+        c = mix(c, vec3(0.95, 0.93, 0.9), smoothstep(0.86, 0.9, abs(d.y)));
+        gl_FragColor = vec4(c, 1.0);
+      }`);
+    const bodyMat = tex => new THREE.ShaderMaterial({
+      uniforms: { uTex: { value: tex }, uSunD: { value: SPACE_SUN } },
+      vertexShader: `varying vec3 vP, vN; void main() { vP = position; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `uniform samplerCube uTex; uniform vec3 uSunD; varying vec3 vP, vN;
+        void main() { vec3 g = textureCube(uTex, normalize(vP)).rgb; float l = max(dot(normalize(vN), uSunD), 0.0);
+          gl_FragColor = vec4(g * (0.035 + 0.95 * l), 1.0);
+          #include <colorspace_fragment>
+        }`,
+    });
+    for (const b of PLANETS.slice(1)) { const m = new THREE.Mesh(new THREE.SphereGeometry(b.r, 48, 24), bodyMat(b.id === 'venus' ? venusTex : marsTex)); m.visible = false; scene.add(m); planetMeshes.push(m); }
     moon = new THREE.Mesh(new THREE.SphereGeometry(MOON_R, 64, 32), new THREE.ShaderMaterial({
       uniforms: { uTex: { value: moonTex }, uSunD: { value: SPACE_SUN } },
       vertexShader: `varying vec3 vP, vN; void main() { vP = position; vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0); }`,
@@ -1327,7 +1411,7 @@ function placeSnake(s) {
     _v.multiplyScalar(R_START * 0.55);
     if (snakes.some(o => o !== s && o.pos.lengthSq() && o.pos.distanceTo(_v) < 14)) continue;
     if (world === 'cell' && mitoHit(_v, 6)) continue;
-    if (world === 'space' && (_v.length() < EARTH_R + 8 || _v.distanceTo(moonPos) < MOON_R + 8)) continue;
+    if (world === 'space' && (_v.length() < EARTH_R + 8 || planetHit(_v, 8))) continue;
     break;
   }
   s.pos.copy(_v);
@@ -1359,7 +1443,7 @@ function spawnFieldPellet() {
     _v.multiplyScalar(R * 0.94);
     if (world === 'sky' && _v.length() < SUN_R + 2) continue;
     if (world === 'cell' && (_v.length() < NUC_R + 2 || mitoHit(_v, 1.5))) continue;
-    if (world === 'space' && (_v.length() < EARTH_R + 2 || _v.distanceTo(moonPos) < MOON_R + 2)) continue;
+    if (world === 'space' && (_v.length() < EARTH_R + 2 || planetHit(_v, 2))) continue;
     addPellet(_v.x, _v.y, _v.z, 1, Math.floor(random() * 8));
     return;
   }
@@ -1467,6 +1551,7 @@ function applyWorld(w) {
   world = w; const W = WORLDS[w];
   if (!FIXED_SEED) saved.set('world', w);
   skyShell.visible = w === 'sun'; seaShell.visible = w === 'ocean'; earthShell.visible = sunBall.visible = w === 'sky';
+  for (const m of planetMeshes) m.visible = w === 'space';
   spaceShell.visible = earthGlobe.visible = earthAir.visible = moon.visible = asteroids.visible = sats.visible = w === 'space';
   cellShell.visible = nucleus.visible = strandMesh.visible = rungMesh.visible = w === 'cell'; for (const m of mitoMeshes) m.visible = w === 'cell';
   scene.fog.color.copy(W.fog);
@@ -1531,7 +1616,7 @@ function kill(s, by, why) {
   const near = player.pos.distanceTo(s.pos);
   if (s === player) { shake = 0.8; noise(0.8, 0.35, 500); sound(220, 0.6, 'sawtooth', 50, 0.12); }
   else if (by === player) { shake = 0.35; noise(0.4, 0.25, 900); sound(523, 0.12, 'square', 784, 0.1); setTimeout(() => sound(784, 0.2, 'square', 1046, 0.1), 90); feed(`You took down ${s.name}`); }
-  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why === 'edge' ? `${s.name} ${world === 'cell' ? 'hit the cell wall' : world === 'space' ? 'hit an asteroid' : 'crashed into the Earth'}` : why === 'earth' ? `${s.name} burned up over the Earth` : why === 'moon' ? `${s.name} crashed into the Moon` : why === 'sun' ? `${s.name} flew into the sun` : why === 'nucleus' ? `${s.name} hit the nucleus` : why === 'mito' ? `${s.name} hit a mitochondrion` : `${by ? by.name : '?'} took down ${s.name}`); }
+  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why === 'edge' ? `${s.name} ${world === 'cell' ? 'hit the cell wall' : world === 'space' ? 'hit an asteroid' : 'crashed into the Earth'}` : why === 'earth' ? `${s.name} burned up over the Earth` : PLANETS.some(b => b.id === why) ? `${s.name} crashed into ${PLANETS.find(b => b.id === why).name}` : why === 'sun' ? `${s.name} flew into the sun` : why === 'nucleus' ? `${s.name} hit the nucleus` : why === 'mito' ? `${s.name} hit a mitochondrion` : `${by ? by.name : '?'} took down ${s.name}`); }
   s.killer = by ? by.name : why;
 }
 
@@ -1619,7 +1704,7 @@ function blocked(p, rad, self) {
   if (p.length() > R - rad - 2) return true;
   if (world === 'sky' && p.length() < SUN_R + rad + 1.5) return true;
   if (world === 'cell' && (p.length() < NUC_R + rad + 1.5 || mitoHit(p, rad + 1.2))) return true;
-  if (world === 'space' && (p.length() < EARTH_R + rad + 1.5 || p.distanceTo(moonPos) < MOON_R + rad + 1.5)) return true;
+  if (world === 'space' && (p.length() < EARTH_R + rad + 1.5 || planetHit(p, rad + 1.5))) return true;
   return nearGrid(segGrid, p.x, p.y, p.z, i => {
     if (segO[i] === self.id) return false;
     const dx = segX[i] - p.x, dy = segY[i] - p.y, dz = segZ[i] - p.z, rr = segR[i] + rad + 0.6;
@@ -1812,7 +1897,7 @@ function update(dt) {
     if (world === 'sky' && s.pos.length() < SUN_R + s.r * 0.6) { kill(s, null, 'sun'); continue; }
     if (world === 'space') {
       if (s.pos.length() < EARTH_R + s.r * 0.6) { kill(s, null, 'earth'); continue; }
-      if (s.pos.distanceTo(moonPos) < MOON_R + s.r * 0.6) { kill(s, null, 'moon'); continue; }
+      const pl = planetHit(s.pos, s.r * 0.6); if (pl) { kill(s, null, pl.id); continue; }
     }
     if (world === 'cell') {
       if (s.pos.length() < NUC_R + s.r * 0.6) { kill(s, null, 'nucleus'); continue; }
@@ -1864,7 +1949,7 @@ function update(dt) {
   const alive = snakes.filter(s => s.alive);
   if (!player.alive) {
     const place = alive.length + 1;
-    return finish(false, { title: 'SHOT DOWN', detail: `${player.killer === 'edge' ? (world === 'cell' ? 'You hit the cell wall' : world === 'space' ? 'You hit an asteroid' : 'You crashed into the Earth') : player.killer === 'earth' ? 'You burned up over the Earth' : player.killer === 'moon' ? 'You crashed into the Moon' : player.killer === 'sun' ? 'You flew into the sun' : player.killer === 'nucleus' ? 'You hit the nucleus' : player.killer === 'mito' ? 'You hit a mitochondrion' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
+    return finish(false, { title: 'SHOT DOWN', detail: `${player.killer === 'edge' ? (world === 'cell' ? 'You hit the cell wall' : world === 'space' ? 'You hit an asteroid' : 'You crashed into the Earth') : player.killer === 'earth' ? 'You burned up over the Earth' : PLANETS.some(b => b.id === player.killer) ? `You crashed into ${PLANETS.find(b => b.id === player.killer).name}` : player.killer === 'sun' ? 'You flew into the sun' : player.killer === 'nucleus' ? 'You hit the nucleus' : player.killer === 'mito' ? 'You hit a mitochondrion' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
   }
   if (alive.length === 1) { score = player.mass; return finish(true, { title: 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
   if (clock <= 0) {
@@ -1977,7 +2062,7 @@ function startAmbience() {
     const rubbleLp = ctx.createBiquadFilter(); rubbleLp.type = 'lowpass'; rubbleLp.frequency.value = 900;
     loopOf(6, (d, sr) => {
       let brown = 0;
-      for (let i = 0; i < d.length; i++) { const ph = i / sr; brown = (brown + (Math.random() * 2 - 1) * 0.04) * 0.993; d[i] = brown * 1.8 * (0.6 + 0.4 * Math.sin(ph * 1.7) ** 2); }
+      for (let i = 0; i < d.length; i++) { const ph = i / sr; brown = (brown + (Math.random() * 2 - 1) * 0.04) * 0.993; d[i] = brown * 0.5 * (0.6 + 0.4 * Math.sin(ph * 1.7) ** 2); }
       for (let n = 0; n < 70; n++) {   // knocks: rocks bumping and grinding
         const at = Math.floor(Math.random() * (d.length - sr * 0.2)), f0 = 70 + Math.random() * 160, amp = 0.3 + Math.random() * 0.7;
         for (let i = 0; i < sr * 0.15; i++) { const tt = i / sr; d[at + i] += (Math.sin(2 * Math.PI * f0 * tt) * 0.7 + (Math.random() * 2 - 1) * 0.5) * Math.exp(-tt * 30) * amp; }
@@ -2010,7 +2095,7 @@ function updateAmbience(p, edgeNear, dt, sunNear = 0) {
   amb.hum[1].frequency.setTargetAtTime(73.5 + body * 66, t, 0.1);
   amb.hum[2].frequency.setTargetAtTime(140 + body * 120, t, 0.1);
   const ocean = world === 'ocean';
-  const sky = world === 'sky', cell = world === 'cell', space = world === 'space', crackle = sky || space ? sunNear : ocean || cell ? 0 : edgeNear;
+  const sky = world === 'sky', cell = world === 'cell', space = world === 'space', crackle = sky ? sunNear : ocean || cell || space ? 0 : edgeNear;
   amb.crackGain.gain.setTargetAtTime(on ? crackle * 0.5 : 0, t, 0.1);
   amb.crack.playbackRate.setTargetAtTime(0.8 + crackle * 0.7, t, 0.2);
   amb.galeGain.gain.setTargetAtTime(on && sky ? edgeNear * 0.7 : 0, t, 0.2);
@@ -2024,7 +2109,7 @@ function updateAmbience(p, edgeNear, dt, sunNear = 0) {
   amb.windGain.gain.setTargetAtTime(boosting && !space ? 0.16 : 0, t, boosting ? 0.06 : 0.25);
   const inSpace = space && (state === 'playing' || state === 'paused') && !ambMuted;
   amb.voidGain.gain.setTargetAtTime(inSpace ? 0.07 : 0, t, 0.6);
-  amb.roarGain.gain.setTargetAtTime(on && space ? (boosting ? 0.5 : 0.05) : 0, t, boosting ? 0.05 : 0.3);
+  amb.roarGain.gain.setTargetAtTime(on && space ? (boosting ? 0.5 : 0) : 0, t, boosting ? 0.05 : 0.3);
   amb.roarLp.frequency.setTargetAtTime(boosting ? 900 : 350, t, 0.15);
   amb.rubbleGain.gain.setTargetAtTime(on && space ? edgeNear * 0.8 : 0, t, 0.15);
   amb.windBp.frequency.setTargetAtTime(boosting ? 1500 : 500, t, 0.3);
@@ -2164,6 +2249,7 @@ function draw(dt, alpha = 1) {
   if (world === 'space') {
     moveMoon(MATCH_TIME - (clock ?? MATCH_TIME));
     earthGlobe.rotation.y = tNow * 0.02; flameMat.uniforms.uTime.value = flameCore.uniforms.uTime.value = tNow; moon.position.copy(moonPos); moon.lookAt(ORIGIN);
+    planetMeshes[0].position.copy(venusPos); planetMeshes[1].position.copy(marsPos); planetMeshes[0].rotation.y = -tNow * 0.01; planetMeshes[1].rotation.y = tNow * 0.05;
     const rr = R ?? R_START;
     for (let i = 0; i < AST_N; i++) {
       const a = astData[i];
@@ -2179,6 +2265,8 @@ function draw(dt, alpha = 1) {
       sats.setMatrixAt(i, _m.compose(sd.pos, _q, _s.setScalar(0.55)));
     }
     sats.instanceMatrix.needsUpdate = true;
+    // Mission control chatters now and then.
+    if (state === 'playing' && player?.alive) { draw.radioT = (draw.radioT ?? 4) - dt; if (draw.radioT <= 0) { draw.radioT = 7 + Math.random() * 9; radioChatter(0.07); } }
     // Pass close by a satellite and it beeps at you.
     if (player?.alive && state === 'playing') for (const sd of satData) {
       sd.beep -= dt; const d = sd.pos.distanceTo(player.ipos);
