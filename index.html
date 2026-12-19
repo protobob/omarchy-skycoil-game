@@ -87,7 +87,7 @@
     <tr><td class="key">A D / ← →</td><td>Turn left, right</td></tr>
     <tr><td class="key">Space / click</td><td>Boost (burns length)</td></tr>
     <tr><td class="key">Shift</td><td>Barrel roll: a quick sideways dodge</td></tr>
-    <tr><td class="key">The surface</td><td>Sun and Ocean: fly through it to leap out, then dive back in (boost first to leap higher). Sky: the Earth is solid, and the little sun in the middle burns</td></tr>
+    <tr><td class="key">The surface</td><td>Sun and Ocean: fly through it to leap out, then dive back in (boost first to leap higher). Sky: the Earth is solid, and the little sun in the middle burns. Fantasy: the land and all that stands on it is solid, and so is the sun</td></tr>
     <tr><td class="key">C</td><td>Over-the-head or first-person view</td></tr>
     <tr><td class="key">Gamepad</td><td>Left stick steer · A boost · LB/RB roll · Y camera · Back invert · Start pause</td></tr>
     <tr><td class="key">Esc / P</td><td>Pause, resume, back to all games</td></tr>
@@ -214,6 +214,665 @@ function placeMitos() {
 }
 // They drift a little, as a function of match time, so the rules and the picture agree.
 function moveMitos(t) { for (const m of mitos) m.c.copy(m.dir).multiplyScalar((R ?? R_START) * m.frac + Math.sin(t * 0.3 + m.ph) * 1.5); }
+
+// =============================================================================
+// THE FANTASY WORLD: a whole land on the inside of the sphere. Hills, seas, rivers and roads,
+// castles, wizards' towers, a village, forests and a volcano; everything that stands is solid.
+// It is built in unit coordinates (1 = the edge) inside one group that is scaled by R, so the
+// land closes in with the sky. Heights are fractions of R measured inward from the edge.
+// =============================================================================
+const FAIR = new THREE.Color().setRGB(0.24, 0.34, 0.48);   // the Fantasy world's blue haze
+const D2R = Math.PI / 180, FU = 1 / 55;                     // FU: one world unit at full size
+const LL = (lat, lon) => new THREE.Vector3(Math.cos(lat * D2R) * Math.cos(lon * D2R), Math.sin(lat * D2R), Math.cos(lat * D2R) * Math.sin(lon * D2R));
+const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+function fHash(x, y, z) {
+  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(z | 0, 1274126177);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+const fLerp = (a, b, t) => a + (b - a) * t;
+function fNoise(x, y, z) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  let fx = x - ix, fy = y - iy, fz = z - iz;
+  fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+  return fLerp(fLerp(fLerp(fHash(ix, iy, iz), fHash(ix + 1, iy, iz), fx), fLerp(fHash(ix, iy + 1, iz), fHash(ix + 1, iy + 1, iz), fx), fy),
+               fLerp(fLerp(fHash(ix, iy, iz + 1), fHash(ix + 1, iy, iz + 1), fx), fLerp(fHash(ix, iy + 1, iz + 1), fHash(ix + 1, iy + 1, iz + 1), fx), fy), fz);
+}
+function fFbm(x, y, z, oct = 4) {
+  let a = 0.5, s = 0;
+  for (let i = 0; i < oct; i++) { s += a * fNoise(x, y, z); x = x * 2.03 + 3.1; y = y * 2.03 + 1.7; z = z * 2.03 + 2.3; a *= 0.5; }
+  return s / (1 - Math.pow(0.5, oct));
+}
+function fRng(seed) {
+  return () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = Math.imul(seed ^ (seed >>> 15), seed | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const _fa = new THREE.Vector3(), _fb = new THREE.Vector3(), _fc = new THREE.Vector3(), _fu = new THREE.Vector3(), _fe = new THREE.Vector3(), _fw = new THREE.Vector3();
+
+// The map. Places are given as latitude and longitude on the sphere.
+const F = {
+  seas: [{ c: LL(-10, 200), r: 0.62 }, { c: LL(35, 345), r: 0.42 }, { c: LL(-48, 300), r: 0.17 }],
+  range: [LL(25, 95), LL(-30, 140)],
+  volcano: LL(58, 165),
+  castles: [{ c: LL(18, 50), roof: '#8e2f28' }, { c: LL(-28, 260), roof: '#2f4f8e' }, { c: LL(38, 215), roof: '#3a3346' }],
+  village: LL(0, 15),
+  towers: [{ c: LL(-6, 207), hat: '#3f2a6a', orb: [1.7, 0.8, 2.6] }, { c: LL(-58, 110), hat: '#1f4f5a', orb: [0.5, 2.0, 2.6] },
+           { c: LL(12, 300), hat: '#2f5a2a', orb: [0.8, 2.6, 0.9] }, { c: LL(62, 40), hat: '#6a2030', orb: [2.6, 1.5, 0.4] }],
+  flats: [],
+};
+F.rangeN = new THREE.Vector3().crossVectors(F.range[0], F.range[1]).normalize();
+F.rangeAng = F.range[0].angleTo(F.range[1]);
+const F_RIVERS = [[[-2, 110], [-12, 95], [-8, 65], [-2, 40], [2, 20], [12, 0], [22, 350]], [[22, 108], [32, 130], [30, 160], [22, 180], [8, 192]],
+                  [[-35, 145], [-42, 170], [-36, 192], [-28, 198]], [[-48, 300], [-42, 270], [-35, 240], [-25, 225]]];
+const F_ROADS = [[[0, 15], [8, 30], [18, 50]], [[18, 50], [40, 48], [62, 40]], [[18, 50], [35, 80], [45, 110], [46, 140], [42, 185], [38, 215]],
+                 [[0, 15], [-5, 345], [2, 320], [12, 300]], [[12, 300], [-10, 285], [-24, 270], [-28, 260]], [[0, 15], [-20, 40], [-40, 70], [-58, 110]]];
+
+// Rivers and roads: waypoints joined by meandering great-circle steps, cut into short chords and
+// grouped into pieces, each with a bounding cap, so a lookup only walks the pieces nearby.
+function fPath(pts, step, amp, w0, w1, seed) {
+  const P = pts.map(([a, b]) => LL(a, b)), out = [];
+  let total = 0, base = 0;
+  for (let i = 1; i < P.length; i++) total += P[i - 1].angleTo(P[i]);
+  for (let i = 1; i < P.length; i++) {
+    const A = P[i - 1], B = P[i], ang = A.angleTo(B), n = Math.max(2, Math.ceil(ang / step));
+    const axis = new THREE.Vector3().crossVectors(A, B).normalize();
+    for (let k = i === 1 ? 0 : 1; k <= n; k++) {
+      const t = k / n, s = base + ang * t, p = A.clone().applyAxisAngle(axis, ang * t);
+      const off = amp * Math.sin(Math.PI * t) * ((fNoise(s * 14 + seed * 7.3, seed * 3.1, 0.5) - 0.5) * 2.2 + 0.5 * Math.sin(s * 55 + seed));
+      p.addScaledVector(axis, off).normalize();
+      out.push({ p, w: w0 + (w1 - w0) * (s / total) });
+    }
+    base += ang;
+  }
+  const segs = [], pieces = [];
+  for (let i = 0; i + 1 < out.length; i++) segs.push({ a: out[i].p, b: out[i + 1].p, w: (out[i].w + out[i + 1].w) / 2 });
+  for (let i = 0; i < segs.length; i += 10) {
+    const sl = segs.slice(i, i + 10), c = new THREE.Vector3();
+    for (const g of sl) c.add(g.a).add(g.b);
+    c.normalize();
+    let r = 0; for (const g of sl) r = Math.max(r, c.distanceTo(g.a), c.distanceTo(g.b));
+    pieces.push({ c, r, segs: sl });
+  }
+  return { segs, pieces };
+}
+let fPW = 0;   // the width of the line at the nearest point found by fPathDist
+function fPathDist(d, paths, reach) {
+  let best = 9;
+  for (const path of paths) for (const pc of path.pieces) {
+    if (d.distanceTo(pc.c) > pc.r + reach) continue;
+    for (const g of pc.segs) {
+      const ax = g.b.x - g.a.x, ay = g.b.y - g.a.y, az = g.b.z - g.a.z, px = d.x - g.a.x, py = d.y - g.a.y, pz = d.z - g.a.z;
+      const t = Math.min(1, Math.max(0, (px * ax + py * ay + pz * az) / (ax * ax + ay * ay + az * az + 1e-12)));
+      const dd = Math.hypot(px - ax * t, py - ay * t, pz - az * t);
+      if (dd < best) { best = dd; fPW = g.w; }
+    }
+  }
+  return best;
+}
+const fRivers = F_RIVERS.map((p, i) => fPath(p, 0.012, 0.03, 0.0035, 0.011, i + 1));
+const fRoads = F_ROADS.map((p, i) => fPath(p, 0.014, 0.012, 0.0045, 0.0045, i + 11));
+
+// Height of the land at direction d (unit), before anything is built on it.
+function fHeight(d) {
+  const x = d.x, y = d.y, z = d.z;
+  let h = 0.013 + (fFbm(x * 2.3 + 5, y * 2.3, z * 2.3, 4) - 0.5) * 0.05 + (fFbm(x * 9, y * 9 + 3, z * 9, 3) - 0.5) * 0.012;
+  // Seas: deep bowls with ragged shores.
+  for (const s of F.seas) {
+    const c = d.distanceTo(s.c) / (s.r * (1 + 0.45 * (fFbm(x * 5 + 1, y * 5, z * 5, 2) - 0.5)));
+    if (c < 1.3) { const k = sstep(1.25, 0.6, c); h = h * (1 - k) - 0.035 * k; }
+  }
+  // The wizard's island in the Sea of Mists.
+  { const t = d.distanceTo(F.towers[0].c); if (t < 0.09) h = Math.max(h, -0.035 + 0.058 * sstep(0.085, 0.022, t)); }
+  // The mountains: a ragged ridge along a great-circle arc, highest in the middle.
+  {
+    const sd = d.dot(F.rangeN);
+    _fa.copy(d).addScaledVector(F.rangeN, -sd).normalize();
+    if (_fb.crossVectors(F.range[0], _fa).dot(F.rangeN) >= 0 && _fb.crossVectors(_fa, F.range[1]).dot(F.rangeN) >= 0) {
+      const rd = Math.abs(Math.asin(sd)) / (1 + 0.5 * (fNoise(x * 7, y * 7, z * 7 + 9) - 0.5)), t = F.range[0].angleTo(_fa) / F.rangeAng;
+      const ridge = sstep(0.18, 0.0, rd) * Math.pow(Math.sin(Math.PI * t), 0.5);
+      if (ridge > 0) {
+        const r1 = 1 - Math.abs(2 * fNoise(x * 11, y * 11, z * 11) - 1), r2 = 1 - Math.abs(2 * fNoise(x * 24 + 4, y * 24, z * 24) - 1);
+        h += ridge * (0.03 + 0.055 * r1 * r1 + 0.022 * r2 * ridge);
+      }
+    }
+  }
+  // The volcano: a steep cone with a deep crater.
+  {
+    const vc = d.distanceTo(F.volcano);
+    if (vc < 0.32) {
+      const cone = 0.155 * Math.pow(Math.max(0, 1 - vc / 0.3), 1.6) + 0.006 * (fNoise(x * 30, y * 30, z * 30) - 0.5) * sstep(0.04, 0.1, vc);
+      h = Math.max(h, cone) - 0.06 * sstep(0.05, 0.02, vc);
+    }
+  }
+  // Level ground for the castles, the village and the towers.
+  for (const p of F.flats) {
+    const c = d.distanceTo(p.c);
+    if (c < p.r * 1.8) { const k = sstep(p.r * 1.8, p.r, c); h = h * (1 - k) + p.h * k; }
+  }
+  // Rivers cut their valleys down to the water.
+  const rd = fPathDist(d, fRivers, 0.06);
+  if (rd < fPW * 5) { const k = sstep(fPW * 5, fPW * 0.6, rd); h = h * (1 - k) + Math.min(h, -0.003) * k; }
+  return h;
+}
+// How thickly forested d is (0..1), given its height.
+function fForest(d, h) {
+  if (h < 0.004 || h > 0.058) return 0;
+  let f = fFbm(d.x * 3.1 + 17, d.y * 3.1, d.z * 3.1 + 5, 3) + 0.25 * sstep(0.4, 0.1, d.distanceTo(F.towers[1].c));
+  f = sstep(0.53, 0.6, f);
+  if (f <= 0) return 0;
+  for (const p of F.flats) f *= sstep(p.r * 1.5, p.r * 2.2, d.distanceTo(p.c));
+  f *= sstep(0.3, 0.36, d.distanceTo(F.volcano));
+  if (f > 0) f *= sstep(0.008, 0.016, fPathDist(d, fRoads, 0.02));
+  if (f > 0) { const r = fPathDist(d, fRivers, 0.03); f *= sstep(fPW * 1.5, fPW * 3, r); }
+  return f;
+}
+
+// The ground grid: the land's height on a cube-sphere lattice (FG cells a face edge), which is
+// both the terrain mesh and what the rules ask, and the tallest thing standing in each cell.
+// Faces follow the cube-map convention: direction = N + s·U + t·V on face [N, U, V].
+const CUBE = [[1, 0, 0, 0, 0, -1, 0, -1, 0], [-1, 0, 0, 0, 0, 1, 0, -1, 0], [0, 1, 0, 1, 0, 0, 0, 0, 1],
+              [0, -1, 0, 1, 0, 0, 0, 0, -1], [0, 0, 1, 1, 0, 0, 0, -1, 0], [0, 0, -1, -1, 0, 0, 0, -1, 0]];
+const FG = 160, FV = FG + 1;
+const fRaw = new Float32Array(6 * FV * FV), fObj = new Float32Array(6 * FG * FG), fKind = new Uint8Array(6 * FG * FG);
+let fGx = 0, fGy = 0, fFace = 0;
+function fLocate(x, y, z) {
+  const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+  fFace = ax >= ay && ax >= az ? (x > 0 ? 0 : 1) : ay >= az ? (y > 0 ? 2 : 3) : (z > 0 ? 4 : 5);
+  const C = CUBE[fFace], m = x * C[0] + y * C[1] + z * C[2];
+  fGx = (Math.atan((x * C[3] + y * C[4] + z * C[5]) / m) * 4 / Math.PI + 1) / 2 * FG;
+  fGy = (Math.atan((x * C[6] + y * C[7] + z * C[8]) / m) * 4 / Math.PI + 1) / 2 * FG;
+}
+function fRawAt(p) {
+  fLocate(p.x, p.y, p.z);
+  const i = Math.min(FG - 1, Math.max(0, Math.floor(fGx))), j = Math.min(FG - 1, Math.max(0, Math.floor(fGy))), tx = fGx - i, ty = fGy - j, b = fFace * FV * FV + j * FV + i;
+  return fLerp(fLerp(fRaw[b], fRaw[b + 1], tx), fLerp(fRaw[b + FV], fRaw[b + FV + 1], tx), ty);
+}
+function fCellOf() { return fFace * FG * FG + Math.min(FG - 1, Math.max(0, Math.floor(fGy))) * FG + Math.min(FG - 1, Math.max(0, Math.floor(fGx))); }
+// How far in from the edge the solid ground (or whatever stands on it) reaches above p.
+function groundAt(p) {
+  if (p.lengthSq() < 1e-6) return 0;
+  const h = Math.max(0, fRawAt(p));
+  return Math.max(h, fObj[fCellOf()]);
+}
+// The inside of the world's edge above p: the sphere, or in the Fantasy world the land.
+function wallR(p) { return world === 'fantasy' && fLand ? R * (1 - groundAt(p)) : R; }
+// What a dragon flew into at p.
+const F_WHY = { sea: 'plunged into the sea', volcano: 'flew into the volcano', mountain: 'hit a mountain', castle: 'crashed into a castle', tower: "hit a wizard's tower",
+                house: 'crashed into the village', tree: 'crashed into the trees', ground: 'crashed into the ground' };
+function fWhat(p) {
+  const h = fRawAt(p), cell = fCellOf();
+  if (fObj[cell] > Math.max(0, h)) return ['ground', 'castle', 'tower', 'house', 'tree'][fKind[cell]] ?? 'ground';
+  _fa.copy(p).normalize();
+  if (_fa.distanceTo(F.volcano) < 0.3) return 'volcano';
+  if (h <= 0.0005) return 'sea';
+  return h > 0.05 ? 'mountain' : 'ground';
+}
+// Mark everything within rad of d (unit) as standing up to top, for the rules.
+function fStamp(d, rad, top, kind) {
+  _fu.copy(d).negate();
+  _fe.crossVectors(_fu, Math.abs(d.y) > 0.95 ? AX_X : AX_Y).normalize(); _fw.crossVectors(_fe, _fu);
+  const n = Math.max(1, Math.ceil(rad / 0.006));
+  for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
+    if (i * i + j * j > n * n) continue;
+    _fc.copy(d).addScaledVector(_fe, i * rad / n).addScaledVector(_fw, j * rad / n);
+    fLocate(_fc.x, _fc.y, _fc.z);
+    const c = fCellOf();
+    if (top > fObj[c]) { fObj[c] = top; fKind[c] = kind; }
+  }
+}
+
+// Things built on the land go into one vertex-coloured mesh. A frame stands on the ground at d,
+// y up (toward the middle), scaled so one unit is a world unit at full size.
+let fLand = null, fTerrain = null, fShips = null, fSails = null, fSmoke = null, fEmbers = null, fSparkle = null;
+const fOrbs = [], fShipData = [], fMarks = [], fUni = { uTime: { value: 0 }, uK: { value: 1 } };
+const fSailFrame = new THREE.Matrix4(), _fM = new THREE.Matrix4(), _fL = new THREE.Matrix4(), _fNM = new THREE.Matrix3(), _fEu = new THREE.Euler();
+function fFrame(d, h, yaw, out = new THREE.Matrix4()) {
+  _fu.copy(d).negate();
+  _fe.crossVectors(_fu, Math.abs(d.y) > 0.95 ? AX_X : AX_Y).normalize(); _fw.crossVectors(_fe, _fu);
+  out.makeBasis(_fe, _fu, _fw).multiply(_fL.makeRotationY(yaw)).scale(_fa.set(FU, FU, FU));
+  return out.setPosition(_fa.copy(d).multiplyScalar(1 - h));
+}
+// The same, facing along fwd (a tangent).
+function fFrameDir(d, fwd, out) {
+  _fu.copy(d).negate(); _fw.copy(fwd).negate(); _fe.crossVectors(_fu, _fw).normalize(); _fw.crossVectors(_fe, _fu);
+  return out.makeBasis(_fe, _fu, _fw).scale(_fa.set(FU, FU, FU)).setPosition(d);
+}
+function fBuf() { return { p: [], n: [], c: [] }; }
+function fPut(buf, geo, col, fr, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0) {
+  _fL.compose(_fa.set(x, y, z), _q.setFromEuler(_fEu.set(rx, ry, rz)), _fb.set(sx, sy, sz));
+  _fM.multiplyMatrices(fr, _fL); _fNM.getNormalMatrix(_fM);
+  const P = geo.attributes.position.array, N = geo.attributes.normal.array;
+  for (let i = 0; i < P.length; i += 3) {
+    _fa.set(P[i], P[i + 1], P[i + 2]).applyMatrix4(_fM); buf.p.push(_fa.x, _fa.y, _fa.z);
+    _fb.set(N[i], N[i + 1], N[i + 2]).applyMatrix3(_fNM).normalize(); buf.n.push(_fb.x, _fb.y, _fb.z);
+    buf.c.push(col.r, col.g, col.b);
+  }
+}
+function fGeo(buf) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(buf.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(buf.n, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(buf.c, 3));
+  return g;
+}
+
+function ensureFantasy() {
+  if (fLand) return;
+  fLand = new THREE.Group(); fLand.visible = false; scene.add(fLand);
+  // Level places: their height is the land's own at their middle.
+  const level = (c, r) => F.flats.push({ c, r, h: Math.min(0.045, Math.max(0.009, fHeight(c))) });
+  for (const k of F.castles) level(k.c, 0.085);
+  level(F.village, 0.09);
+  for (const t of F.towers.slice(1)) level(t.c, 0.035);
+
+  // ---- the terrain ----
+  const pos = new Float32Array(6 * FV * FV * 3), hA = new Float32Array(6 * FV * FV), fA = new Float32Array(6 * FV * FV), dirA = new Float32Array(6 * FV * FV * 3);
+  const idx = new Uint32Array(6 * FG * FG * 6);
+  let ii = 0;
+  for (let f = 0; f < 6; f++) {
+    const C = CUBE[f];
+    for (let j = 0; j < FV; j++) for (let i = 0; i < FV; i++) {
+      const a = Math.tan((i / FG * 2 - 1) * Math.PI / 4), b = Math.tan((j / FG * 2 - 1) * Math.PI / 4), k = f * FV * FV + j * FV + i;
+      _v.set(C[0] + a * C[3] + b * C[6], C[1] + a * C[4] + b * C[7], C[2] + a * C[5] + b * C[8]).normalize();
+      const h = fHeight(_v);
+      fRaw[k] = hA[k] = h; fA[k] = fForest(_v, h);
+      const r = 1 - Math.max(h, 0);
+      pos[k * 3] = _v.x * r; pos[k * 3 + 1] = _v.y * r; pos[k * 3 + 2] = _v.z * r;
+      dirA[k * 3] = _v.x; dirA[k * 3 + 1] = _v.y; dirA[k * 3 + 2] = _v.z;
+    }
+    for (let j = 0; j < FG; j++) for (let i = 0; i < FG; i++) { const k = f * FV * FV + j * FV + i; idx.set([k, k + 1, k + FV, k + 1, k + FV + 1, k + FV], ii); ii += 6; }
+  }
+  const tg = new THREE.BufferGeometry();
+  tg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); tg.setAttribute('aH', new THREE.BufferAttribute(hA, 1)); tg.setAttribute('aF', new THREE.BufferAttribute(fA, 1));
+  tg.setAttribute('aDir', new THREE.BufferAttribute(dirA, 3));
+  tg.setIndex(new THREE.BufferAttribute(idx, 1));
+  tg.computeVertexNormals();
+  // Where faces meet, the same point appears twice: give both the average normal so no seam shows.
+  {
+    const nrm = tg.attributes.normal, seam = new Map();
+    for (let f = 0; f < 6; f++) for (let j = 0; j < FV; j++) for (let i = 0; i < FV; i++) {
+      if (i && j && i < FG && j < FG) continue;
+      const k = f * FV * FV + j * FV + i, key = `${Math.round(dirA[k * 3] * 1e4)},${Math.round(dirA[k * 3 + 1] * 1e4)},${Math.round(dirA[k * 3 + 2] * 1e4)}`;
+      (seam.get(key) ?? seam.set(key, []).get(key)).push(k);
+    }
+    for (const ks of seam.values()) {
+      if (ks.length < 2) continue;
+      _v.set(0, 0, 0); for (const k of ks) _v.x += nrm.getX(k), _v.y += nrm.getY(k), _v.z += nrm.getZ(k);
+      _v.normalize(); for (const k of ks) nrm.setXYZ(k, _v.x, _v.y, _v.z);
+    }
+  }
+  fTerrain = new THREE.Mesh(tg, new THREE.ShaderMaterial({
+    fog: false,
+    uniforms: { uTime: fUni.uTime, uHeat: { value: 0 }, uDens: { value: 0.008 }, uFog: { value: FAIR }, uMask: { value: fPaint() }, uVol: { value: F.volcano }, uSide: { value: new THREE.Vector3(0.5, 0.7, 0.3).normalize() } },
+    vertexShader: `attribute float aH, aF; attribute vec3 aDir; varying float vH, vF, vDist; varying vec3 vDir, vN, vW;
+      void main() {
+        vDir = aDir; vH = aH; vF = aF;
+        vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal);
+        vec4 mv = viewMatrix * w; vDist = -mv.z; gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform samplerCube uMask; uniform float uTime, uHeat, uDens; uniform vec3 uFog, uVol, uSide;
+      varying float vH, vF, vDist; varying vec3 vDir, vN, vW;
+      ${NOISE_GLSL}
+      void main() {
+        vec3 d = normalize(vDir), up = -d, n = normalize(vN);
+        vec4 m = textureCube(uMask, d);
+        float h = vH, n1 = vnoise(d * 160.0), n2 = vnoise(d * 45.0 + 3.0), n3 = vnoise(d * 520.0 + 7.0);
+        // Grass, darker under the trees, with fields where the farms are.
+        vec3 col = mix(vec3(0.15, 0.27, 0.08), vec3(0.27, 0.36, 0.12), n2 * 0.7 + n1 * 0.3);
+        col = mix(col, vec3(0.07, 0.15, 0.06), vF * 0.85);
+        float fv = m.b;
+        vec3 crop = fv > 0.75 ? vec3(0.5, 0.42, 0.16) : fv > 0.55 ? vec3(0.32, 0.4, 0.12) : fv > 0.38 ? vec3(0.36, 0.27, 0.15) : vec3(0.42, 0.38, 0.14);
+        crop *= 0.85 + 0.25 * n3;
+        col = mix(col, crop, smoothstep(0.1, 0.2, fv));
+        // Sand along the shores.
+        col = mix(vec3(0.5, 0.44, 0.3) * (0.9 + 0.2 * n3), col, smoothstep(0.0012, 0.005, h + n1 * 0.002));
+        // Rock on steep slopes and high up, snow on the peaks.
+        float slope = 1.0 - clamp(dot(n, up), 0.0, 1.0);
+        col = mix(col, vec3(0.3, 0.28, 0.26) * (0.75 + 0.45 * n1), smoothstep(0.035, 0.06, h + slope * 0.09 + n2 * 0.01));
+        col = mix(col, vec3(0.86, 0.88, 0.93) * (0.92 + 0.1 * n3), smoothstep(0.074, 0.088, h + n1 * 0.012 - slope * 0.05));
+        // The volcano: black rock, glowing streams of lava and a lava lake in the crater.
+        float vc = distance(d, uVol);
+        col = mix(col, vec3(0.1, 0.085, 0.08) * (0.7 + 0.6 * n2), smoothstep(0.3, 0.19, vc));
+        vec3 t1 = normalize(cross(uVol, vec3(0.0, 1.0, 0.0))), t2 = cross(uVol, t1);
+        float az = atan(dot(d, t2), dot(d, t1));
+        float streak = smoothstep(0.66, 0.8, vnoise(vec3(cos(az) * 3.5, sin(az) * 3.5, vc * 7.0 + 2.0))) * smoothstep(0.2, 0.07, vc) * smoothstep(0.02, 0.04, vc);
+        float lava = max(streak * (0.6 + 0.4 * n1), smoothstep(0.03, 0.022, vc));
+        // Roads, with bridges where they cross the rivers.
+        col = mix(col, vec3(0.4, 0.33, 0.22) * (0.8 + 0.35 * n3), m.r);
+        // Light: overhead from the sun in the middle, with a little slant so hills show their shape.
+        vec3 tl = normalize(uSide - d * dot(uSide, d));
+        float diff = clamp(0.5 + 0.55 * dot(n, normalize(up * 1.1 + tl * 0.75)), 0.25, 1.1);
+        vec3 lit = col * diff;
+        // Water: the seas (below the waterline) and the rivers, deeper blue offshore, glinting.
+        float water = max(smoothstep(0.0, -0.0012, h), m.g * (1.0 - m.r));
+        float depth = clamp(-h / 0.03, 0.0, 1.0);
+        vec3 wcol = mix(vec3(0.07, 0.25, 0.3), vec3(0.02, 0.08, 0.19), depth);
+        float ripple = vnoise(d * 300.0 + vec3(uTime * 0.25, uTime * 0.18, 0.0)) * vnoise(d * 170.0 - vec3(0.0, uTime * 0.2, uTime * 0.15));
+        wcol += vec3(0.45, 0.55, 0.6) * pow(ripple, 3.0) * 0.6;
+        wcol = mix(wcol, vec3(0.42, 0.5, 0.5), smoothstep(-0.004, 0.0, h) * (0.4 + 0.4 * sin(uTime * 1.5 + n1 * 12.0)) * (1.0 - m.g) * 0.6);   // foam on the shore
+        lit = mix(lit, wcol, water);
+        lit *= min(1.0, 0.42 / max(dot(lit, vec3(0.3, 0.59, 0.11)), 1e-3));   // kept under the glow threshold
+        lit = mix(lit, vec3(1.7, 0.42, 0.06) * (0.75 + 0.25 * sin(uTime * 2.0 + n2 * 9.0 + vc * 90.0)), lava * (1.0 - water));
+        lit = mix(lit, lit * vec3(1.35, 0.75, 0.7), uHeat * 0.5);   // close to the ground: a warning flush
+        float veil = (1.0 - exp(-pow(uDens * vDist, 2.0))) * 0.7;
+        gl_FragColor = vec4(mix(lit, uFog, veil), 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+  fTerrain.frustumCulled = false; fLand.add(fTerrain);
+
+  // ---- what stands on it ----
+  const flat = g => { const n = g.index ? g.toNonIndexed() : g; n.deleteAttribute('uv'); n.computeVertexNormals(); return n; };
+  const GBOX = flat(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)), GCYL = flat(new THREE.CylinderGeometry(1, 1, 1, 10).translate(0, 0.5, 0));
+  const GCYL6 = flat(new THREE.CylinderGeometry(1, 1, 1, 6).translate(0, 0.5, 0)), GCONE = flat(new THREE.ConeGeometry(1, 1, 10).translate(0, 0.5, 0));
+  const GCONE7 = flat(new THREE.ConeGeometry(1, 1, 7).translate(0, 0.5, 0)), GBLOB = flat(new THREE.IcosahedronGeometry(1, 0));
+  const GTAPER = flat(new THREE.CylinderGeometry(0.75, 1, 1, 12).translate(0, 0.5, 0)), GMILL = flat(new THREE.CylinderGeometry(0.6, 1, 1, 8).translate(0, 0.5, 0));
+  const GPRISM = flat(new THREE.CylinderGeometry(0.5, 0.5, 1, 3).rotateX(-Math.PI / 2).scale(1 / 0.866, 1 / 0.75, 1).translate(0, 1 / 3, 0));
+  const C = h => new THREE.Color(h), rng = fRng(1234), buf = fBuf();
+  const fr = new THREE.Matrix4(), put = (...a) => fPut(buf, ...a);
+  const ground = d => fRawAt(d);
+  const atP = (x, y, z) => _fc.set(x, y, z).applyMatrix4(fr).clone();   // a spot in the current frame
+  const at = (x, y, z) => atP(x, y, z).normalize();                      // and the direction it lies in
+
+  // Castles: curtain walls with battlements, round towers at the corners, a gatehouse, a keep and a great tower with a flag.
+  F.castles.forEach((k, ci) => {
+    const h0 = ground(k.c) - 0.4 * FU; fFrame(k.c, h0, rng() * 6.28, fr);
+    const stone = C(['#77736c', '#7a7466', '#5e5a62'][ci]), dark = C('#4e4a46'), roof = C(k.roof), W = 3.6, WH = 2.0, T = 0.5;
+    put(GBOX, dark, fr, 0, -0.8, 0, 2 * W + 1.8, 1.0, 2 * W + 1.8);
+    put(GBOX, stone, fr, 0, 0, -W, 2 * W, WH, T); put(GBOX, stone, fr, -W, 0, 0, T, WH, 2 * W); put(GBOX, stone, fr, W, 0, 0, T, WH, 2 * W);
+    for (const sx of [-1, 1]) put(GBOX, stone, fr, sx * (W + 1.2) / 2, 0, W, W - 1.2, WH, T);
+    for (let t = -W + 0.35; t <= W - 0.3; t += 0.7) {
+      put(GBOX, stone, fr, t, WH, -W, 0.36, 0.38, T + 0.06); put(GBOX, stone, fr, -W, WH, t, T + 0.06, 0.38, 0.36); put(GBOX, stone, fr, W, WH, t, T + 0.06, 0.38, 0.36);
+      if (Math.abs(t) > 1.3) put(GBOX, stone, fr, t, WH, W, 0.36, 0.38, T + 0.06);
+    }
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      put(GCYL, stone, fr, sx * W, 0, sz * W, 0.85, 3.3, 0.85); put(GCYL, dark, fr, sx * W, 3.3, sz * W, 0.97, 0.25, 0.97); put(GCONE, roof, fr, sx * W, 3.55, sz * W, 1.05, 1.8, 1.05);
+    }
+    for (const sx of [-1, 1]) { put(GCYL, stone, fr, sx * 1.15, 0, W, 0.6, 2.8, 0.6); put(GCONE, roof, fr, sx * 1.15, 2.8, W, 0.7, 1.1, 0.7); }
+    put(GBOX, C('#3a2a1a'), fr, 0, 0, W + 0.05, 1.3, 1.4, 0.32);
+    put(GBOX, stone, fr, -0.6, 0, -0.7, 3.0, 3.8, 2.6); put(GPRISM, roof, fr, -0.6, 3.8, -0.7, 3.25, 1.5, 2.85);
+    put(GCYL, stone, fr, 1.3, 0, -1.3, 0.85, 6.2, 0.85); put(GCYL, dark, fr, 1.3, 6.2, -1.3, 0.98, 0.25, 0.98); put(GCONE, roof, fr, 1.3, 6.45, -1.3, 1.05, 2.4, 1.05);
+    put(GCYL, dark, fr, 1.3, 8.6, -1.3, 0.04, 1.4, 0.04); put(GBOX, roof.clone().multiplyScalar(1.4), fr, 1.65, 9.45, -1.3, 0.7, 0.42, 0.04);
+    fStamp(k.c, (W + 1.3) * FU, h0 + 3.6 * FU, 1); fStamp(at(1.3, 0, -1.3), 1.1 * FU, h0 + 9 * FU, 1);
+    fMarks.push({ p: atP(0, 4, 0), kind: 'castle', cd: 0 });
+  });
+
+  // Wizards' towers: a tall tapering stone shaft on a rocky knoll, windows, a balcony, a pointed hat of a roof,
+  // and a glowing orb floating above with sparkles round it.
+  F.towers.forEach((t, ti) => {
+    const h0 = ground(t.c) - 0.3 * FU; fFrame(t.c, h0, ti * 1.7, fr);
+    const stone = C('#8a8478'), trim = C('#4d4a5e'), hat = C(t.hat);
+    put(GCONE, C('#5d5850'), fr, 0, -0.6, 0, 2.2, 1.8, 2.2);
+    put(GTAPER, stone, fr, 0, 0, 0, 0.95, 7.4, 0.95);
+    for (const y of [2.4, 4.9]) { const r = 0.95 * (1 - 0.25 * y / 7.4) + 0.1; put(GCYL, trim, fr, 0, y, 0, r, 0.22, r); }
+    for (let w = 0; w < 6; w++) { const y = 1.2 + w * 1.05, a = w * 2.4 + ti, r = 0.95 * (1 - 0.25 * y / 7.4); put(GBOX, C('#1a1620'), fr, Math.sin(a) * r, y, Math.cos(a) * r, 0.24, 0.42, 0.24, 0, a); }
+    put(GCYL, trim, fr, 0, 7.4, 0, 1.25, 0.22, 1.25);
+    put(GCONE, hat, fr, 0, 7.6, 0, 1.4, 3.6, 1.4); put(GCONE, hat, fr, 0.25, 10.9, 0, 0.32, 0.9, 0.32, 0, 0, -0.55);
+    fStamp(t.c, 1.5 * FU, h0 + 11 * FU, 2); fStamp(t.c, 2.3 * FU, h0 + 1.3 * FU, 2);
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.55, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(...t.orb) }));
+    orb.matrixAutoUpdate = false; orb.userData.base = new THREE.Matrix4().copy(fr); orb.userData.ph = ti * 1.3; fLand.add(orb); fOrbs.push(orb);
+    fMarks.push({ p: atP(0, 9, 0), kind: 'tower', cd: 0 });
+  });
+
+  // The village: cottages scattered by the river (never in it, nor on the roads), a church, a well and a windmill.
+  {
+    const c = F.village, h0 = ground(c);
+    _fu.copy(c).negate(); const e = new THREE.Vector3().crossVectors(_fu, AX_Y).normalize(), w = new THREE.Vector3().crossVectors(e, _fu);
+    const spot = (r, a) => c.clone().addScaledVector(e, Math.cos(a) * r).addScaledVector(w, Math.sin(a) * r).normalize();
+    const clear = (q, rad) => ground(q) > 0.002 && fPathDist(q, fRivers, 0.03) > fPW + rad && fPathDist(q, fRoads, 0.03) > 0.006 + rad;
+    const placed = [];
+    // The church, near the middle.
+    for (let t = 0; t < 40; t++) {
+      const q = spot(0.012 + rng() * 0.02, rng() * 6.28);
+      if (!clear(q, 0.04)) continue;
+      const hq = ground(q) - 0.3 * FU; fFrame(q, hq, rng() * 6.28, fr);
+      const wall = C('#b8ae98'), roof = C('#4a4a58');
+      put(GBOX, wall, fr, 0, -0.3, 0, 1.8, 2.3, 3.4); put(GPRISM, roof, fr, 0, 2.0, 0, 2.0, 1.3, 3.6);
+      put(GBOX, wall, fr, 0, -0.3, 2.1, 1.1, 4.0, 1.1); put(GCONE, roof, fr, 0, 3.7, 2.1, 0.78, 2.4, 0.78, 0, Math.PI / 4);
+      fStamp(q, 2.2 * FU, hq + 6.1 * FU, 3); placed.push(q);
+      fMarks.push({ p: atP(0, 5, 2.1), kind: 'village', cd: 0 });
+      break;
+    }
+    // A windmill out by the fields, its sails turning.
+    for (let t = 0; t < 60; t++) {
+      const q = spot(0.06 + rng() * 0.03, rng() * 6.28);
+      if (!clear(q, 0.02) || placed.some(o => o.distanceTo(q) < 0.04)) continue;
+      const hq = ground(q) - 0.3 * FU; fFrame(q, hq, rng() * 6.28, fr);
+      put(GMILL, C('#a89878'), fr, 0, 0, 0, 0.95, 3.8, 0.95); put(GCONE, C('#5a4028'), fr, 0, 3.8, 0, 0.75, 1.1, 0.75);
+      fStamp(q, 1.2 * FU, hq + 6.6 * FU, 3); placed.push(q);
+      fSailFrame.multiplyMatrices(fr, _fL.makeTranslation(0, 3.9, 0.75));
+      const sb = fBuf(), I = new THREE.Matrix4(), cloth = C('#d8ccb0'), wood = C('#5a4028');
+      for (let b = 0; b < 4; b++) {
+        const a = b * Math.PI / 2;
+        fPut(sb, GBOX, wood, I, 0, 0, 0, 0.1, 2.8, 0.08, 0, 0, a);   // a spar running out from the hub
+        fPut(sb, GBOX, cloth, I, 0.24 * Math.cos(a) - 0.5 * Math.sin(a), 0.24 * Math.sin(a) + 0.5 * Math.cos(a), 0.03, 0.42, 2.2, 0.03, 0, 0, a);   // its sail cloth
+      }
+      fPut(sb, GCYL, wood, I, 0, 0, -0.3, 0.2, 0.5, 0.2, Math.PI / 2, 0, 0);
+      fSails = new THREE.Mesh(fGeo(sb), new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, side: THREE.DoubleSide }));
+      fSails.matrixAutoUpdate = false; fLand.add(fSails);
+      break;
+    }
+    // Cottages.
+    const WALLS = ['#c8b89a', '#b8a888', '#d0c4a8', '#9a8468', '#a89c8a'].map(C), ROOFS = ['#7a5a32', '#8a3a28', '#4a4a58', '#6a4a2a', '#8a6a3a'].map(C);
+    let n = 0;
+    for (let t = 0; t < 600 && n < 30; t++) {
+      const q = spot(0.014 + Math.sqrt(rng()) * 0.07, rng() * 6.28);
+      if (!clear(q, 0.012) || placed.some(o => o.distanceTo(q) < 0.026)) continue;
+      const hq = ground(q) - 0.25 * FU; fFrame(q, hq, rng() * 6.28, fr);
+      const W = 1.0 + rng() * 0.7, D = 0.9 + rng() * 0.6, H = 0.8 + rng() * 0.5, wall = WALLS[n % 5], roof = ROOFS[(n * 3 + (rng() * 5 | 0)) % 5];
+      put(GBOX, wall, fr, 0, -0.25, 0, W, H + 0.25, D); put(GPRISM, roof, fr, 0, H, 0, W + 0.25, 0.6 + rng() * 0.35, D + 0.22);
+      put(GBOX, C('#3a2818'), fr, 0, 0, D / 2 + 0.01, 0.3, 0.55, 0.05);
+      if (rng() < 0.45) put(GBOX, C('#5a5048'), fr, W * 0.28, H + 0.15, 0, 0.18, 0.65, 0.18);
+      fStamp(q, Math.max(W, D) * 0.6 * FU, hq + (H + 1.0) * FU, 3); placed.push(q); n++;
+    }
+    // The well, in the middle of it all.
+    { const q = spot(0.004, 1); fFrame(q, ground(q) - 0.2 * FU, 0, fr); put(GCYL, C('#77736c'), fr, 0, 0, 0, 0.45, 0.6, 0.45); put(GPRISM, C('#6a4a2a'), fr, 0, 1.1, 0, 0.9, 0.45, 0.9); for (const sx of [-1, 1]) put(GBOX, C('#4a3420'), fr, sx * 0.35, 0, 0, 0.08, 1.15, 0.08); }
+  }
+
+  // Forests: pines high up and in the deep woods, round broadleaf trees lower down, a few already turning.
+  {
+    const TRUNK = C('#6a4a2e'), PINE = ['#2e5a32', '#36663a', '#3f6e36'].map(C), LEAF = ['#4a8a36', '#5a9a3c', '#6a9a38', '#548e32'].map(C), AUTUMN = ['#c08a2a', '#c8a030', '#a8502a'].map(C);
+    let n = 0;
+    for (let t = 0; t < 70000 && n < 5200; t++) {
+      _v.set(rng() * 2 - 1, rng() * 2 - 1, rng() * 2 - 1);
+      const l = _v.lengthSq(); if (l > 1 || l < 0.01) continue;
+      const d = _v.normalize().clone(), h = ground(d);
+      if (h < 0.003) continue;
+      const f = fForest(d, h), lone = h < 0.05 && d.distanceTo(F.volcano) > 0.34 && !F.flats.some(p => d.distanceTo(p.c) < p.r * 1.6) ? 0.012 : 0;
+      if (rng() > f * 0.95 + lone) continue;
+      const sc = 0.75 + rng() * 0.7, pine = h > 0.03 || rng() < 0.4;
+      fFrame(d, h - 0.15 * FU, rng() * 6.28, fr);
+      if (pine) {
+        const g = PINE[n % 3];
+        put(GCYL6, TRUNK, fr, 0, 0, 0, 0.12 * sc, 0.5 * sc, 0.12 * sc);
+        put(GCONE7, g, fr, 0, 0.35 * sc, 0, 0.66 * sc, 1.25 * sc, 0.66 * sc); put(GCONE7, g, fr, 0, 1.0 * sc, 0, 0.46 * sc, 1.05 * sc, 0.46 * sc);
+      } else {
+        const g = rng() < 0.07 ? AUTUMN[n % 3] : LEAF[n % 4];
+        put(GCYL6, TRUNK, fr, 0, 0, 0, 0.13 * sc, 0.7 * sc, 0.13 * sc);
+        put(GBLOB, g, fr, 0, 1.15 * sc, 0, 0.68 * sc, 0.6 * sc, 0.68 * sc, rng(), rng());
+      }
+      fStamp(d, 0.55 * sc * FU, h + 1.9 * sc * FU, 4);
+      n++;
+    }
+  }
+  const things = new THREE.Mesh(fGeo(buf), new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 }));
+  things.frustumCulled = false; fLand.add(things);
+
+  // Ships sailing slow circles on the seas.
+  {
+    const sb = fBuf(), I = new THREE.Matrix4();
+    fPut(sb, GBOX, C('#5a3a20'), I, 0, -0.2, 0, 0.8, 0.5, 2.0);
+    fPut(sb, GCONE7, C('#4a3018'), I, 0, 0.05, -1.0, 0.4, 0.8, 0.25, -Math.PI / 2, 0, 0);
+    fPut(sb, GBOX, C('#6a4a2a'), I, 0, 0.3, 0.75, 0.6, 0.35, 0.45);
+    fPut(sb, GCYL6, C('#3a2818'), I, 0, 0.3, -0.1, 0.05, 2.4, 0.05);
+    fPut(sb, GBOX, C('#d8d0bc'), I, 0, 1.0, -0.1, 1.5, 1.3, 0.04); fPut(sb, GBOX, C('#8a2a24'), I, 0, 2.7, -0.1, 0.35, 0.2, 0.02);
+    const sg = fGeo(sb);
+    for (const [si, n] of [[0, 5], [1, 3]]) {
+      const s = F.seas[si];
+      for (let k = 0; k < n; k++) {
+        const e = new THREE.Vector3().crossVectors(s.c, AX_Y).normalize(), w = new THREE.Vector3().crossVectors(e, s.c);
+        let rho = 0;
+        for (let t = 0; t < 20; t++) {   // a circle that stays on the water all the way round
+          const r = s.r * (0.25 + rng() * 0.45);
+          let wet = true;
+          for (let a = 0; a < 6.28 && wet; a += 0.3) { _fc.copy(s.c).addScaledVector(e, Math.cos(a) * r).addScaledVector(w, Math.sin(a) * r).normalize(); wet = fRawAt(_fc) < -0.006; }
+          if (wet) { rho = r; break; }
+        }
+        if (rho) fShipData.push({ c: s.c, e, w, r: rho, ph: rng() * 6.28, sp: (0.008 + rng() * 0.01) * (rng() < 0.5 ? -1 : 1) / rho * 0.6 });
+      }
+    }
+    fShips = new THREE.InstancedMesh(sg, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.85, side: THREE.DoubleSide }), Math.max(1, fShipData.length));
+    fShips.count = fShipData.length; fShips.instanceMatrix.setUsage(THREE.DynamicDrawUsage); fShips.frustumCulled = false; fLand.add(fShips);
+  }
+
+  // The volcano's smoke: dark puffs welling up from the crater and drifting off; and embers flung up out of it.
+  {
+    const vt = F.volcano.clone().multiplyScalar(1 - (fRawAt(F.volcano) + 0.01));
+    const pts = (n, smoke) => {
+      const g = new THREE.BufferGeometry(), p = new Float32Array(n * 3), sd = new Float32Array(n);
+      for (let i = 0; i < n; i++) { p.set([vt.x, vt.y, vt.z], i * 3); sd[i] = i / n + rng() * 0.01; }
+      g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aSeed', new THREE.BufferAttribute(sd, 1));
+      const m = new THREE.Points(g, new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, blending: smoke ? THREE.NormalBlending : THREE.AdditiveBlending,
+        uniforms: { uTime: fUni.uTime, uK: fUni.uK, uScale: plasmaScale, uUp: { value: F.volcano.clone().negate() }, uE: { value: new THREE.Vector3().crossVectors(F.volcano, AX_Y).normalize() }, uFog: { value: FAIR }, uDens: { value: 0.008 } },
+        vertexShader: `attribute float aSeed; uniform float uTime, uK, uScale, uDens; uniform vec3 uUp, uE; varying float vA, vT, vFog;
+          void main() {
+            vec3 w = cross(uUp, uE), p = position;
+            float s = aSeed * 97.0;
+            ${smoke ? `
+            float t = fract(uTime * 0.045 + aSeed);
+            p += uUp * t * 0.32 + (uE * sin(s) + w * cos(s * 1.3)) * t * 0.05 + uE * t * t * 0.12;
+            float size = (1.5 + 9.0 * t) * uK; vA = smoothstep(0.0, 0.08, t) * (1.0 - t) * 0.55;` : `
+            float t = fract(uTime * 0.35 + aSeed * 7.0);
+            p += uUp * (t * 0.14 - t * t * 0.1) + (uE * sin(s) + w * cos(s * 1.7)) * t * 0.03;
+            float size = 0.35 * uK; vA = (1.0 - t);`}
+            vT = t;
+            vec4 mv = modelViewMatrix * vec4(p, 1.0); float d = max(-mv.z, 0.1);
+            gl_Position = projectionMatrix * mv; gl_PointSize = min(uScale * size / d, 300.0);
+            vFog = (1.0 - exp(-pow(uDens * d, 2.0))) * 0.7;
+          }`,
+        fragmentShader: `uniform vec3 uFog; varying float vA, vT, vFog;
+          void main() {
+            float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard;
+            ${smoke ? `vec3 col = mix(vec3(0.5, 0.22, 0.08), vec3(0.14, 0.13, 0.13), smoothstep(0.0, 0.15, vT));
+            gl_FragColor = vec4(mix(col, uFog, vFog), (1.0 - r * r) * vA);` : `gl_FragColor = vec4(vec3(2.0, 0.8, 0.2) * (1.0 - r) * vA * (1.0 - vFog), 1.0);`}
+            #include <colorspace_fragment>
+          }`,
+      }));
+      m.frustumCulled = false; fLand.add(m); return m;
+    };
+    fSmoke = pts(140, true); fEmbers = pts(90, false);
+    fMarks.push({ p: vt.clone(), kind: 'volcano', cd: 0 });
+  }
+
+  // Sparkles circling each wizard's orb.
+  {
+    const n = 40 * fOrbs.length, g = new THREE.BufferGeometry(), p = new Float32Array(n * 3), o = new Float32Array(n), sd = new Float32Array(n);
+    for (let i = 0; i < n; i++) { o[i] = Math.floor(i / 40); sd[i] = rng(); }
+    g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('aOrb', new THREE.BufferAttribute(o, 1)); g.setAttribute('aSeed', new THREE.BufferAttribute(sd, 1));
+    fSparkle = new THREE.Points(g, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uTime: fUni.uTime, uK: fUni.uK, uScale: plasmaScale, uOrb: { value: fOrbs.map(() => new THREE.Vector3()) }, uCol: { value: F.towers.map(t => new THREE.Color().setRGB(...t.orb)) } },
+      vertexShader: `attribute float aOrb, aSeed; uniform float uTime, uK, uScale; uniform vec3 uOrb[4], uCol[4]; varying vec3 vC; varying float vA;
+        void main() {
+          int k = int(aOrb + 0.5); vec3 c = uOrb[0]; vC = uCol[0];
+          if (k == 1) { c = uOrb[1]; vC = uCol[1]; } else if (k == 2) { c = uOrb[2]; vC = uCol[2]; } else if (k == 3) { c = uOrb[3]; vC = uCol[3]; }
+          float a = uTime * (0.8 + aSeed) + aSeed * 40.0, b = aSeed * 17.0 + uTime * 0.3;
+          vec3 off = vec3(cos(a) * cos(b), sin(b * 1.3) * 0.8, sin(a) * cos(b)) * (0.025 + 0.02 * aSeed);
+          vec4 mv = modelViewMatrix * vec4(c + off, 1.0); float d = max(-mv.z, 0.1);
+          gl_Position = projectionMatrix * mv; gl_PointSize = min(uScale * 0.3 * uK / d, 24.0);
+          vA = 0.5 + 0.5 * sin(uTime * 6.0 + aSeed * 50.0);
+        }`,
+      fragmentShader: `varying vec3 vC; varying float vA;
+        void main() { float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; gl_FragColor = vec4(vC * (1.0 - r) * vA, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    }));
+    fSparkle.frustumCulled = false; fLand.add(fSparkle);
+  }
+}
+
+// Paint the roads, rivers and fields into a cube texture: on each face of the cube a great circle
+// is a straight line, so every short step of a path is one stroke. R holds roads, G rivers, B fields.
+function fPaint() {
+  const S = 1024, canv = [], ctx = [];
+  for (let f = 0; f < 6; f++) {
+    const c = document.createElement('canvas'); c.width = c.height = S;
+    const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, S, S);
+    g.globalCompositeOperation = 'lighter'; g.lineCap = g.lineJoin = 'round';
+    canv.push(c); ctx.push(g);
+  }
+  const proj = (f, p) => {
+    const C = CUBE[f], m = p.x * C[0] + p.y * C[1] + p.z * C[2];
+    if (m < 0.25) return null;
+    return [((p.x * C[3] + p.y * C[4] + p.z * C[5]) / m + 1) * S / 2, ((p.x * C[6] + p.y * C[7] + p.z * C[8]) / m + 1) * S / 2, m];
+  };
+  const inside = (A, B) => !(Math.max(A[0], B[0]) < -20 || Math.min(A[0], B[0]) > S + 20 || Math.max(A[1], B[1]) < -20 || Math.min(A[1], B[1]) > S + 20);
+  // Fields: patchwork plots round the village and the first two castles.
+  const rng = fRng(77);
+  for (const [c, r0, r1, n] of [[F.village, 0.05, 0.2, 140], [F.castles[0].c, 0.1, 0.19, 60], [F.castles[1].c, 0.1, 0.18, 50]]) {
+    _fu.copy(c).negate(); const e = new THREE.Vector3().crossVectors(_fu, AX_Y).normalize(), w = new THREE.Vector3().crossVectors(e, _fu);
+    for (let k = 0; k < n; k++) {
+      const a = rng() * 6.28, r = r0 + Math.sqrt(rng()) * (r1 - r0), q = c.clone().addScaledVector(e, Math.cos(a) * r).addScaledVector(w, Math.sin(a) * r).normalize();
+      if (fHeight(q) < 0.002 || fHeight(q) > 0.05 || q.distanceTo(F.volcano) < 0.35) continue;
+      const sx = 0.008 + rng() * 0.012, sz = 0.006 + rng() * 0.01, th = rng() * 3.14, ce = Math.cos(th), sn = Math.sin(th);
+      const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => q.clone().addScaledVector(e, u * sx * ce - v * sz * sn).addScaledVector(w, u * sx * sn + v * sz * ce).normalize());
+      const v = Math.floor((0.3 + rng() * 0.7) * 255);
+      for (let f = 0; f < 6; f++) {
+        const P = corners.map(p => proj(f, p));
+        if (P.some(p => !p)) continue;
+        const g = ctx[f]; g.fillStyle = `rgb(0,0,${v})`; g.beginPath(); P.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); g.fill();
+      }
+    }
+  }
+  const stroke = (paths, style, k) => {
+    for (const path of paths) for (const s of path.segs) for (let f = 0; f < 6; f++) {
+      const A = proj(f, s.a), B = proj(f, s.b);
+      if (!A || !B || !inside(A, B)) continue;
+      const g = ctx[f], m = (A[2] + B[2]) / 2;
+      g.strokeStyle = style; g.lineWidth = Math.max(1.2, s.w * k * S / 2 / Math.pow(m, 1.5));
+      g.beginPath(); g.moveTo(A[0], A[1]); g.lineTo(B[0], B[1]); g.stroke();
+    }
+  };
+  stroke(fRivers, 'rgb(0,255,0)', 2);
+  stroke(fRoads, 'rgb(90,0,0)', 2.2);    // a dusty verge
+  stroke(fRoads, 'rgb(165,0,0)', 1.3);
+  const tex = new THREE.CubeTexture(canv);
+  tex.needsUpdate = true; tex.anisotropy = 4;
+  return tex;
+}
+
+// Each frame: the land scales with the sky; orbs bob, sails turn, ships sail, places sound as you pass.
+function drawFantasy(dt) {
+  const rr = R ?? R_START;
+  fLand.scale.setScalar(rr);
+  fUni.uTime.value = tNow; fUni.uK.value = rr / 55;
+  fOrbs.forEach((o, i) => {
+    o.matrix.multiplyMatrices(o.userData.base, _fL.makeTranslation(0, 12.6 + Math.sin(tNow * 1.3 + o.userData.ph) * 0.35, 0));
+    fSparkle.material.uniforms.uOrb.value[i].setFromMatrixPosition(o.matrix);
+  });
+  if (fSails) fSails.matrix.multiplyMatrices(fSailFrame, _fL.makeRotationZ(tNow * 0.7));
+  fShipData.forEach((s, i) => {
+    const a = s.ph + tNow * s.sp, ca = Math.cos(a), sa = Math.sin(a);
+    _fc.copy(s.c).multiplyScalar(Math.cos(s.r)).addScaledVector(s.e, ca * Math.sin(s.r)).addScaledVector(s.w, sa * Math.sin(s.r)).normalize();
+    _fb.copy(s.e).multiplyScalar(-sa * Math.sign(s.sp)).addScaledVector(s.w, ca * Math.sign(s.sp));
+    fFrameDir(_fc, _fb, _fM);
+    _fM.multiply(_fL.makeRotationZ(Math.sin(tNow * 1.1 + i) * 0.06));   // rocking on the swell
+    fShips.setMatrixAt(i, _fM);
+  });
+  fShips.instanceMatrix.needsUpdate = true;
+  // Fly past a place and you hear it: a wizard's chime, the church bell, a horn on the castle walls, the volcano's roar.
+  if (player?.alive && state === 'playing') for (const m of fMarks) {
+    m.cd -= dt;
+    const d = _fa.copy(m.p).multiplyScalar(rr).distanceTo(player.ipos);
+    if (m.kind === 'volcano') { if (d < 26 && m.cd <= 0) { m.cd = 2.5 + Math.random() * 3; noise(1.4, 0.3 * (1 - d / 26), 160); sound(55, 1.2, 'sine', 30, 0.15 * (1 - d / 26)); } continue; }
+    if (d > 13 || m.cd > 0) continue;
+    m.cd = 8; const v = 0.06 + 0.06 * (1 - d / 13);
+    if (m.kind === 'tower') [1046, 1318, 1568, 2093, 2637].forEach((f, i) => setTimeout(() => sound(f, 0.5, 'sine', f, v * 0.6), i * 70));
+    else if (m.kind === 'village') [[392, 2.2], [784, 1.4], [941, 1], [1176, 0.7]].forEach(([f, l]) => sound(f, l, 'sine', f * 0.998, v * 0.7));
+    else [[392, 0], [523, 140], [659, 280], [784, 420]].forEach(([f, t], i) => setTimeout(() => sound(f, i === 3 ? 0.5 : 0.16, 'triangle', f, v), t));
+  }
+}
+// How close the player is to the volcano's crater, 0 far .. 1 over it.
+function volcanoNear(p) { return fLand ? THREE.MathUtils.clamp(1 - _fa.copy(F.volcano).multiplyScalar((R ?? R_START) * 0.86).distanceTo(p.ipos) / 26, 0, 1) : 0; }
 const SUN_DIR = new THREE.Vector3(0.4, 0.8, 0.3).normalize();   // where the Ocean's sun hangs
 scene.background = PLASMA.clone();
 scene.fog = new THREE.FogExp2(PLASMA, 0.02);
@@ -421,13 +1080,13 @@ function splashSound(out, vol = 1, pan = 0) {
 let _flapBuf = null;
 function flapSound(strong, vol = 1, pan = 0) {
   if (_muted || _audio?.state !== 'running') return;
-  const ctx = _audio, t = ctx.currentTime, len = (strong ? 0.22 : 0.3) / WORLDS[world].beat, fk = world === 'ocean' ? 0.5 : 1;
+  const ctx = _audio, t = ctx.currentTime, len = (strong ? 0.22 : 0.3) / WORLDS[world].beat, fk = world === 'ocean' ? 0.5 : world === 'fantasy' ? 0.55 : 1;
   if (!_flapBuf) { _flapBuf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.4), ctx.sampleRate); const d = _flapBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
   const src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
   src.buffer = _flapBuf; src.playbackRate.value = 0.9 + Math.random() * 0.2;
   bp.type = 'bandpass'; bp.Q.value = 1.2;
   bp.frequency.setValueAtTime((strong ? 500 : 350) * fk, t); bp.frequency.exponentialRampToValueAtTime((strong ? 1300 : 900) * fk, t + len * 0.4); bp.frequency.exponentialRampToValueAtTime(300 * fk, t + len);
-  const v = (strong ? 0.22 : 0.15) * vol, sp = ctx.createStereoPanner(); sp.pan.value = pan;
+  const v = (strong ? 0.22 : 0.15) * vol * (world === 'fantasy' ? 1.4 : 1), sp = ctx.createStereoPanner(); sp.pan.value = pan;
   g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + len * 0.35); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
   src.connect(bp).connect(g).connect(sp).connect(outBus());
   src.start(t); src.stop(t + len);
@@ -447,6 +1106,7 @@ const CRUISE = 12, BOOST = 22, TURN = 1.8, PATH_D = 0.25, PATH_N = 8192, MAX_SEG
 const MODES = { feast: { name: 'FEAST', desc: 'eat the orbs to grow' }, growth: { name: 'GROWTH', desc: 'no food: everyone grows fast on their own, takedowns steal length' } };
 const GROW_RATE = 8;
 const BOT_NAMES = ['Zephyr', 'Kite', 'Cirrus', 'Nimbus', 'Gale', 'Vortex', 'Stratus', 'Squall', 'Drift', 'Halo', 'Sirocco', 'Jet', 'Mistral', 'Updraft', 'Tempest', 'Aurora'];
+const DRAGON_NAMES = ['Ashwing', 'Cinder', 'Thornscale', 'Vexra', 'Morrow', 'Galdric', 'Briar', 'Sable', 'Ironhide', 'Wyrmwood', 'Fennick', 'Ysolde', 'Emberly', 'Kestrel', 'Hollowfang', 'Quillon'];
 const COLS = ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'orange', 'accent'];
 
 const radiusOf = m => 0.5 + Math.min(2.5, Math.sqrt(m) * 0.06);
@@ -489,7 +1149,7 @@ let pFieldCount = 0;
 // ---- meshes ----
 const planetMeshes = [];
 const cloudAngle = { value: 0 };
-let cloudShell, puffs, spaceShell, earthGlobe, earthAir, moon, asteroids, sats, proteins, cellShell, nucleus, strandMesh, rungMesh, seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null;
+let spikeMesh, eyeWhite, cloudShell, puffs, spaceShell, earthGlobe, earthAir, moon, asteroids, sats, proteins, cellShell, nucleus, strandMesh, rungMesh, seaShell, earthShell, sunBall, sunLight, birds, curlPts, featherMesh, featherWhite, daySky, corona, stars, blobs, camOut = 0, bodyMesh, pelletMesh, skyShell, dust, speedLines, sparks, composer = null, heatPass = null;
 const plasmaTime = { value: 0 }, plasmaScale = { value: 400 }, heatAmp = { value: 1 };
 // Snake and food colours, kept apart from the sun's orange: warm hues burn white-hot instead
 // (yellow to cream, orange to near white), red turns rose, and the cool ones stay as they are.
@@ -509,13 +1169,14 @@ const WORLD_COLS = {
   }),
   sky: COLS.map(k => new THREE.Color(PALETTE[k])),
   space: COLS.map(k => new THREE.Color(PALETTE[k])),
+  fantasy: COLS.map(k => new THREE.Color(PALETTE[k])),
   cell: COLS.map(k => {   // greens, cyans and blues would melt into the teal, so they lighten
     const c = new THREE.Color(PALETTE[k]), hsl = c.getHSL({});
     if (hsl.h > 0.2 && hsl.h < 0.72) c.lerp(new THREE.Color(1, 1, 1), 0.35);
     return c;
   }),
 };
-const heads = [], flukes = [], palCols = WORLD_COLS.sun.map(c => c.clone()), palCss = palCols.map(c => '#' + c.getHexString());
+const heads = [], flukes = [], spades = [], palCols = WORLD_COLS.sun.map(c => c.clone()), palCss = palCols.map(c => '#' + c.getHexString());
 // The worlds: everything that differs between flying through the sun and swimming through the ocean.
 const WORLDS = {
   sun: { name: 'SUN', desc: 'fly through glowing plasma', fog: PLASMA, sky: '#fff0dc', ground: '#c0501a', light: '#fff4e4', corona: [1, 0.45, 0.1], tint: [0.16, 0.035, 0],
@@ -530,12 +1191,15 @@ const WORLDS = {
   space: { name: 'SPACE', desc: 'rockets round the Earth, walled in by asteroids', fog: VOID, sky: '#bcd0ff', ground: '#141020', light: '#fff4e6', corona: [0.5, 0.6, 1], tint: [0, 0.005, 0.03],
           motesA: [0.75, 0.8, 1], motesB: [1, 1, 1], blobsA: [0.25, 0.15, 0.4], blobsB: [0.12, 0.2, 0.45], bubble: 0, moteSize: 0.22, glow: 'var(--blue)',
           splash: [new THREE.Color(1, 0.7, 0.3), new THREE.Color(1, 1, 1)], wake: null, beat: 1, crash: true, dens: 0.006, amp: 0.12 },
+  fantasy: { name: 'FANTASY', desc: 'ride dragons over castles, forests and a volcano', fog: FAIR, sky: '#b4bccc', ground: '#b4bccc', light: '#fff0d8', corona: [0.6, 0.8, 1], tint: [0.02, 0.03, 0.05],
+          motesA: [1, 0.9, 0.55], motesB: [0.85, 1, 0.8], blobsA: [0.45, 0.55, 0.7], blobsB: [0.65, 0.7, 0.8], bubble: 0, moteSize: 0.24, glow: 'var(--green)',
+          splash: [new THREE.Color(1, 0.7, 0.3), new THREE.Color(1, 1, 1)], wake: null, beat: 0.7, crash: true, dens: 0.008, amp: 0.15 },
   cell: { name: 'CELL', desc: 'swim inside a living cell', fog: CYTO, sky: '#c8f0e6', ground: '#0a3038', light: '#e0fff6', corona: [0.3, 0.8, 0.7], tint: [0, 0.04, 0.035],
           motesA: [0.35, 0.85, 0.7], motesB: [0.8, 1, 0.9], blobsA: [0.12, 0.4, 0.36], blobsB: [0.3, 0.7, 0.6], bubble: 0, blobBubble: 1, moteSize: 0.3, glow: 'var(--green)',
           splash: [new THREE.Color(0.5, 1, 0.8), new THREE.Color(0.9, 1, 0.95)], wake: null, beat: 0.7, crash: true, dens: 0.034, amp: 0.6 },
 };
 WORLDS.sun.dens = WORLDS.ocean.dens = 0.02; WORLDS.sun.amp = WORLDS.ocean.amp = 1;
-const WORLD_ORDER = ['sun', 'ocean', 'sky', 'cell', 'space'];
+const WORLD_ORDER = ['sun', 'ocean', 'sky', 'cell', 'space', 'fantasy'];
 let world = WORLD_ORDER.includes(saved.get('world', 'sun')) ? saved.get('world', 'sun') : 'sun';
 const BUB_N = 1400, bPos = new Float32Array(BUB_N * 3), bVel = new Float32Array(BUB_N * 3), bSize = new Float32Array(BUB_N), bAlpha = new Float32Array(BUB_N), bLife = new Float32Array(BUB_N);
 let bNext = 0, bubbles, fish;
@@ -554,6 +1218,20 @@ const flameShader = (hot, cool, k) => new THREE.ShaderMaterial({
     }`,
 });
 const flameMat = flameShader('1.0, 0.85, 0.55', '1.0, 0.35, 0.08', '1.4'), flameCore = flameShader('0.85, 0.92, 1.0', '0.6, 0.75, 1.0', '1.6');
+const breathMat = flameShader('1.0, 0.9, 0.5', '1.0, 0.28, 0.04', '1.5'), breathCore = flameShader('1.0, 1.0, 0.85', '1.0, 0.75, 0.3', '1.6');   // dragon fire
+// A dragon's wing, reaching out along x on side sx: a leathery membrane scalloped between the finger bones.
+function dragonWing(sx) {
+  const S = [0, 0, 0], W = [sx * 1.3, 0.12, -0.35], T = [[sx * 3.3, 0.05, 0.1], [sx * 2.9, -0.02, 1.2], [sx * 1.9, -0.06, 2.0], [sx * 0.3, -0.05, 1.7]];
+  const mid = (a, b) => a.map((v, i) => (v + b[i]) / 2 + (W[i] - (v + b[i]) / 2) * 0.28);
+  const tri = [];
+  for (let i = 0; i < 3; i++) { const m = mid(T[i], T[i + 1]); tri.push(W, T[i], m, W, m, T[i + 1]); }
+  tri.push(W, T[3], S);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(tri.flat(), 3)); g.computeVertexNormals();
+  return { g, W, bones: [[S, W, 0.09], ...T.slice(0, 3).map(t => [W, t, 0.05])] };
+}
+// Spines along a dragon's back: one on every other segment, swept toward the tail.
+const SPIKE_L = new THREE.Matrix4().compose(new THREE.Vector3(0, 0.8, 0), new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.55, 0, 0)), new THREE.Vector3(0.26, 0.75, 0.26));
+const _m2 = new THREE.Matrix4(), _c2 = new THREE.Color();
 const mitoMeshes = [], BASES = ['#6fd8b4', '#f0c070', '#e8789a', '#7aa4f0'].map(c => new THREE.Color(c));   // A, T, G, C
 const CURL_N = 900, cPos = new Float32Array(CURL_N * 3), cAlpha = new Float32Array(CURL_N), curls = [];
 for (let i = 0; i < CURL_N; i++) { curls.push({ life: 0, o: new THREE.Vector3(), d: new THREE.Vector3(), u: new THREE.Vector3(), w: new THREE.Vector3(), th: 0 }); cPos[i * 3 + 1] = 1e5; }
@@ -1128,6 +1806,9 @@ function build() {
   bodyMesh.setColorAt(0, _c.set('#ffffff'));
   bodyMesh.frustumCulled = false;
   scene.add(bodyMesh);
+  spikeMesh = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 6).translate(0, 0.5, 0), new THREE.MeshStandardMaterial({ roughness: 0.5 }), SEG_CAP);
+  spikeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); spikeMesh.setColorAt(0, WHITE); spikeMesh.count = 0; spikeMesh.frustumCulled = false; spikeMesh.visible = false;
+  scene.add(spikeMesh);
 
   pelletMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshBasicMaterial(), PELLET_CAP);
   pelletMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -1139,7 +1820,14 @@ function build() {
   const headGeo = new THREE.SphereGeometry(1, 20, 14), eyeGeo = new THREE.SphereGeometry(1, 12, 10);
   const featherGeo = new THREE.SphereGeometry(1, 12, 6);
   featherWhite = new THREE.MeshStandardMaterial({ color: '#f6f1ea', roughness: 0.8, side: THREE.DoubleSide });
-  const white = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.2 }), black = new THREE.MeshBasicMaterial({ color: '#0b0b10' });
+  const white = eyeWhite = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.2 }), black = new THREE.MeshBasicMaterial({ color: '#0b0b10' });
+  // Dragon and rider parts: shapes and the materials every dragon shares.
+  const hornGeo = new THREE.ConeGeometry(1, 1, 8).translate(0, 0.5, 0), boneGeo = new THREE.CylinderGeometry(1, 1, 1, 6), boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 10), bowGeo = new THREE.TorusGeometry(0.32, 0.015, 4, 14, Math.PI), spadeGeo = new THREE.OctahedronGeometry(1, 0);
+  const WINGS = { [-1]: dragonWing(-1), 1: dragonWing(1) };
+  const ivory = new THREE.MeshStandardMaterial({ color: '#e8dcc0', roughness: 0.5 }), leather = new THREE.MeshStandardMaterial({ color: '#5a3a22', roughness: 0.8 });
+  const pants = new THREE.MeshStandardMaterial({ color: '#2a2a35', roughness: 0.9 }), metal = new THREE.MeshStandardMaterial({ color: '#b0b5bd', roughness: 0.35, metalness: 0.6 });
+  const skinTone = new THREE.MeshStandardMaterial({ color: '#d9a982', roughness: 0.7 }), wood = new THREE.MeshStandardMaterial({ color: '#6a4a2a', roughness: 0.8 }), beard = new THREE.MeshStandardMaterial({ color: '#e4e4e4', roughness: 0.9 });
   for (let i = 0; i < FIELD; i++) {
     const grp = new THREE.Group(), mat = sunSkin(new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.15, emissiveIntensity: dark ? 0.35 : 0.1 }));
     const head = new THREE.Mesh(headGeo, mat); head.scale.set(1.05, 0.85, 1.35); grp.add(head);
@@ -1191,7 +1879,62 @@ function build() {
     const nose = new THREE.Mesh(new THREE.ConeGeometry(0.62, 1.3, 24), hullMat); nose.rotation.x = -Math.PI / 2; nose.position.set(0, -0.05, -1.25); rocketGrp.add(nose);
     const tip = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.5, 16), mat); tip.rotation.x = -Math.PI / 2; tip.position.set(0, -0.05, -1.92); rocketGrp.add(tip);
     for (const sx of [-1, 1]) { const cn = new THREE.Mesh(featherGeo, mat2); cn.scale.set(0.45, 0.04, 0.3); cn.position.set(sx * 0.95, -0.1, 0.2); cn.rotation.y = sx * 0.5; rocketGrp.add(cn); }
-    grp.add(wingGrp, finGrp, pegGrp, rocketGrp);
+    // Dragon parts for Fantasy: a long snout and jaw, horns, brows and fangs; bat wings at the shoulders;
+    // a little rider in the saddle (a knight, a wizard or a ranger); and fire, when it boosts.
+    const dragonGrp = new THREE.Group(), dwings = [];
+    const part = (geo, m, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0, parent = dragonGrp) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.scale.set(sx, sy, sz); o.rotation.set(rx, ry, rz); parent.add(o); return o; };
+    part(headGeo, mat, 0, -0.1, -1.25, 0.5, 0.44, 0.85);              // snout
+    part(headGeo, mat2, 0, -0.42, -1.05, 0.46, 0.22, 0.8);            // jaw
+    for (const sx of [-1, 1]) {
+      part(eyeGeo, black, sx * 0.12, 0.02, -2.0, 0.06, 0.04, 0.05);      // nostrils
+      part(hornGeo, ivory, sx * 0.42, 0.5, 0.35, 0.16, 1.25, 0.16, 1.15, 0, -sx * 0.3);   // horns sweeping back
+      part(hornGeo, ivory, sx * 0.72, 0.0, 0.35, 0.09, 0.6, 0.09, 1.3, 0, -sx * 1.0);    // cheek spikes
+      part(headGeo, mat2, sx * 0.45, 0.5, -0.72, 0.3, 0.11, 0.42);      // brows
+      part(hornGeo, ivory, sx * 0.22, -0.42, -1.72, 0.05, 0.25, 0.05, Math.PI);   // fangs
+    }
+    for (let k = 0; k < 3; k++) part(hornGeo, mat2, 0, 0.72 - k * 0.04, 0.15 + k * 0.38, 0.1, 0.42 - k * 0.06, 0.1, 0.9);   // a crest down the back of the head
+    const memMat = new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide });
+    for (const sx of [-1, 1]) {
+      const hinge = new THREE.Group(); hinge.position.set(sx * 0.55, 0.5, 2.0); hinge.scale.setScalar(0.72); hinge.userData.side = sx;
+      const wing = WINGS[sx];
+      hinge.add(new THREE.Mesh(wing.g, memMat));
+      for (const [a, b, r] of wing.bones) {
+        const bone = new THREE.Mesh(boneGeo, mat), d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        bone.position.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2); bone.quaternion.setFromUnitVectors(AX_Y, d.clone().normalize()); bone.scale.set(r, d.length(), r);
+        hinge.add(bone);
+      }
+      part(hornGeo, ivory, wing.W[0], wing.W[1], wing.W[2], 0.07, 0.3, 0.07, -0.6, 0, -sx * 0.5, hinge);   // the claw at the wrist
+      dragonGrp.add(hinge); dwings.push(hinge);
+    }
+    const rider = new THREE.Group(), cloth = new THREE.MeshStandardMaterial({ roughness: 0.8 }), cloth2 = new THREE.MeshStandardMaterial({ roughness: 0.8 });
+    const glow = new THREE.MeshBasicMaterial(), type = i % 3;
+    rider.position.set(0, 0.86, 1.3); rider.scale.setScalar(0.85); dragonGrp.add(rider);
+    const r = (geo, m, x, y, z, sx, sy, sz, rx, ry, rz) => part(geo, m, x, y, z, sx, sy, sz, rx, ry, rz, rider);
+    r(boxGeo, leather, 0, 0, 0, 0.55, 0.12, 0.65);
+    for (const sx of [-1, 1]) { r(boxGeo, pants, sx * 0.27, -0.08, -0.05, 0.12, 0.42, 0.14, 0, 0, sx * 0.5); r(boxGeo, leather, sx * 0.37, -0.28, -0.12, 0.13, 0.1, 0.22); }
+    r(boxGeo, type === 0 ? metal : type === 1 ? cloth2 : leather, 0, 0.3, 0, 0.32, 0.42, 0.22, -0.3);
+    r(eyeGeo, skinTone, 0, 0.62, -0.1, 0.14, 0.14, 0.14);
+    for (const sx of [-1, 1]) r(boxGeo, type === 0 ? metal : cloth2, sx * 0.2, 0.36, -0.2, 0.08, 0.08, 0.34, 0.5);
+    const cape = new THREE.Group(); cape.position.set(0, 0.5, 0.12); rider.add(cape);
+    part(boxGeo, cloth, 0, -0.3, 0, 0.36, 0.6, 0.02, 0, 0, 0, cape);
+    if (type === 0) {   // a knight: helmet and plume, and a lance with a pennant
+      r(eyeGeo, metal, 0, 0.66, -0.1, 0.17, 0.17, 0.17); r(boxGeo, cloth, 0, 0.86, -0.06, 0.04, 0.12, 0.24);
+      r(cylGeo, wood, 0.26, 0.45, -0.6, 0.025, 1.7, 0.025, -1.2); r(hornGeo, metal, 0.26, 0.78, -1.39, 0.045, 0.2, 0.045, -1.2);
+      r(boxGeo, cloth, 0.26, 0.74, -1.12, 0.01, 0.12, 0.26, -1.2);
+    } else if (type === 1) {   // a wizard: pointed hat and brim, a white beard, a staff with a glowing tip
+      r(hornGeo, cloth2, 0, 0.72, -0.1, 0.17, 0.5, 0.17, 0.25); r(cylGeo, cloth2, 0, 0.73, -0.1, 0.27, 0.02, 0.27);
+      r(hornGeo, beard, 0, 0.56, -0.22, 0.08, 0.22, 0.06, Math.PI);
+      r(cylGeo, wood, 0.28, 0.55, -0.25, 0.022, 1.0, 0.022); r(eyeGeo, glow, 0.28, 1.08, -0.25, 0.07, 0.07, 0.07);
+    } else {   // a ranger: a hood, a bow and a quiver on the back
+      r(eyeGeo, cloth2, 0, 0.66, -0.06, 0.17, 0.18, 0.19); r(bowGeo, wood, 0.05, 0.35, 0.16, 1, 1, 1, 0, Math.PI / 2, Math.PI / 2);
+      r(cylGeo, leather, -0.12, 0.38, 0.16, 0.05, 0.36, 0.05, 0.3);
+    }
+    const breath = new THREE.Group(); breath.position.set(0, -0.2, -2.0);
+    { const pl = new THREE.Mesh(flameGeo, breathMat); pl.rotation.x = -Math.PI / 2; pl.position.z = -1.3; breath.add(pl);
+      const co = new THREE.Mesh(flameGeo, breathCore); co.rotation.x = -Math.PI / 2; co.position.z = -0.6; co.scale.set(0.5, 0.46, 0.5); breath.add(co); }
+    breath.visible = false; dragonGrp.add(breath); dragonGrp.visible = false;
+    grp.add(wingGrp, finGrp, pegGrp, rocketGrp, dragonGrp);
+    Object.assign(grp.userData, { dragonGrp, dwings, rider, cape, breath, cloth, cloth2, memMat, glow });
     grp.userData.rocketGrp = rocketGrp;
     grp.userData.pegs = pegs; grp.userData.pegGrp = pegGrp;
     grp.userData.mat = mat; grp.userData.mat2 = mat2; grp.userData.wings = wings; grp.userData.fins = fins; grp.userData.wingGrp = wingGrp; grp.userData.finGrp = finGrp;
@@ -1201,6 +1944,9 @@ function build() {
     for (const sx of [-1, 1]) { const lobe = new THREE.Mesh(featherGeo, mat2); lobe.scale.set(0.75, 0.04, 0.32); lobe.position.set(sx * 0.6, 0, 0.35); lobe.rotation.y = sx * 0.55; beat.add(lobe); }
     fluke.add(beat); fluke.userData.beat = beat; fluke.visible = false;
     scene.add(fluke); flukes.push(fluke);
+    // A dragon's tail ends in a spade.
+    const spade = new THREE.Group(), blade = new THREE.Mesh(spadeGeo, mat2); blade.scale.set(0.6, 0.08, 0.85); blade.position.z = -0.75; spade.add(blade);
+    spade.userData.blade = blade; spade.visible = false; scene.add(spade); spades.push(spade);
     // A rocket engine for the tail: a dark bell, four fins and a flickering flame (white core, orange plume).
     const booster = new THREE.Group();
     const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.62, 0.55, 20, 1, true), new THREE.MeshStandardMaterial({ color: '#3a3a40', metalness: 0.8, roughness: 0.35, side: THREE.DoubleSide }));
@@ -1375,10 +2121,10 @@ function build() {
 // Snake skin in the sun: a dark sunspot core with a rim glowing in the snake's own colour, so the
 // outline reads against the bright plasma. Colour above 1 (the travelling pulses) glows outright.
 // In the Ocean the skin is wet instead: a soft sheen at the edges and sunlight caustics rippling over it.
-const skinOcean = { value: 0 }, skinSky = { value: 0 }, skinCell = { value: 0 }, skinSpace = { value: 0 };
+const skinOcean = { value: 0 }, skinSky = { value: 0 }, skinCell = { value: 0 }, skinSpace = { value: 0 }, skinFantasy = { value: 0 };
 function sunSkin(mat) {
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uOcean = skinOcean; sh.uniforms.uSky = skinSky; sh.uniforms.uCell = skinCell; sh.uniforms.uSpace = skinSpace; sh.uniforms.uSkinT = plasmaTime;
+    sh.uniforms.uOcean = skinOcean; sh.uniforms.uSky = skinSky; sh.uniforms.uCell = skinCell; sh.uniforms.uSpace = skinSpace; sh.uniforms.uFantasy = skinFantasy; sh.uniforms.uSkinT = plasmaTime;
     sh.vertexShader = 'varying vec3 vSkinW, vSkinL;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
       vSkinL = position;
       vec4 skinW = vec4(transformed, 1.0);
@@ -1386,7 +2132,7 @@ function sunSkin(mat) {
         skinW = instanceMatrix * skinW;
       #endif
       vSkinW = (modelMatrix * skinW).xyz;`);
-    sh.fragmentShader = 'uniform float uOcean, uSky, uCell, uSpace, uSkinT; varying vec3 vSkinW, vSkinL;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
+    sh.fragmentShader = 'uniform float uOcean, uSky, uCell, uSpace, uFantasy, uSkinT; varying vec3 vSkinW, vSkinL;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
       float rim = pow(1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0), 2.2);
       vec3 skin = min(diffuseColor.rgb, vec3(1.0)), hot = diffuseColor.rgb - skin;
       if (uOcean > 0.5) {
@@ -1404,6 +2150,18 @@ function sunSkin(mat) {
         float rivet = smoothstep(0.35, 0.0, length(vec2(fract(a * 6.0) - 0.5, (abs(p.z) - 0.42) * 8.0)));
         vec3 base = outgoingLight / max(skin, vec3(0.05));
         outgoingLight = paint * clamp(base, 0.0, 1.6) * (1.0 - 0.45 * clamp(seam, 0.0, 1.0)) + vec3(0.06) * rivet + vec3(0.6, 0.7, 1.0) * pow(rim, 3.0) * 0.25;
+      } else if (uFantasy > 0.5) {
+        // Dragon scales: rows of small overlapping plates with dark edges, and a pale ribbed belly.
+        vec3 p = normalize(vSkinL);
+        vec2 uv = vec2(atan(p.x, p.y) * 3.2, -p.z * 5.0);
+        uv.x += floor(uv.y) * 0.5;
+        vec2 f = fract(uv) - vec2(0.5, 0.0);
+        float edge = smoothstep(0.3, 0.5, length(f * vec2(1.0, 1.3)));
+        float shade = mix(1.08, 0.5, edge) * (0.8 + 0.35 * f.y);
+        vec3 light = clamp(outgoingLight / max(skin, vec3(0.05)), 0.0, 1.6);
+        float belly = smoothstep(-0.3, -0.62, p.y);
+        vec3 plates = vec3(0.82, 0.7, 0.48) * (0.75 + 0.25 * smoothstep(0.0, 0.15, abs(fract(-p.z * 3.0) - 0.5)));
+        outgoingLight = mix(outgoingLight * shade, plates * light * 0.85, belly) + skin * pow(rim, 2.0) * 0.25;
       } else if (uCell > 0.5) {
         outgoingLight = outgoingLight * 0.85 + skin * pow(rim, 1.5) * 0.7;   // glossy beads with a soft glowing edge
       } else if (uSky > 0.5) {
@@ -1513,6 +2271,7 @@ function spawnFieldPellet() {
     if (_v.lengthSq() > 1) continue;
     _v.multiplyScalar(R * 0.94);
     if (world === 'sky' && _v.length() < SUN_R + 2) continue;
+    if (world === 'fantasy' && (_v.length() < SUN_R + 2 || _v.length() > wallR(_v) - 1.5)) continue;
     if (world === 'cell' && (_v.length() < NUC_R + 2 || mitoHit(_v, 1.5))) continue;
     if (world === 'space' && (_v.length() < EARTH_R + 2 || planetHit(_v, 2))) continue;
     addPellet(_v.x, _v.y, _v.z, 1, Math.floor(random() * 8));
@@ -1524,7 +2283,7 @@ function spawnFieldPellet() {
 function reset() {
   R = R_START; clock = MATCH_TIME; endTimer = -1; stepN = 0;
   pA.fill(0); pFieldCount = 0; addPellet.next = 0;
-  const names = BOT_NAMES.slice();
+  const names = (world === 'fantasy' ? DRAGON_NAMES : BOT_NAMES).slice();
   for (let i = names.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [names[i], names[j]] = [names[j], names[i]]; }
   snakes = [];
   for (let i = 0; i < FIELD; i++) snakes.push(makeSnake(i, i ? names[i - 1] : 'You'));
@@ -1548,6 +2307,9 @@ function reset() {
     const m = heads[i].userData.mat, s = snakes[i];
     m.color.copy(palCols[s.c1]); m.emissive.copy(palCols[s.c1]);
     const m2 = heads[i].userData.mat2; m2.color.copy(palCols[s.c2]); m2.emissive.copy(palCols[s.c2]);
+    const u = heads[i].userData;   // the rider's colours, and the wings' darker membrane
+    u.cloth.color.copy(palCols[s.c1]); u.cloth2.color.copy(palCols[s.c2]).multiplyScalar(0.8); u.glow.color.copy(palCols[s.c1]).multiplyScalar(2.2);
+    u.memMat.color.copy(palCols[s.c2]).multiplyScalar(0.5); u.memMat.emissive.copy(palCols[s.c2]).multiplyScalar(0.06);
   }
 }
 
@@ -1594,14 +2356,14 @@ function wake(x, y, z, r, col, fwd) {
     spLife[k] = 0.25 + Math.random() * 0.3;
     return;
   }
-  if (world === 'sky') {
+  if (world === 'sky' || world === 'fantasy') {
     // A wind curl: spirals out around the line the tail just flew, drifting back.
     const c = curls[curlNext = (curlNext + 1) % CURL_N];
     c.o.set(x, y, z); c.d.copy(fwd).multiplyScalar(-1.5);
     c.u.set(0, 1, 0).cross(fwd); if (c.u.lengthSq() < 1e-4) c.u.set(1, 0, 0); c.u.normalize(); c.w.crossVectors(fwd, c.u);
     c.th = tNow * 7; c.r0 = r * 0.4; c.life = 1.1; c.sp = 1.3; c.spin = 7;
     // Now and then a feather comes loose.
-    if (Math.random() < 0.15) {
+    if (world === 'sky' && Math.random() < 0.15) {
       const f = feathers[featherNext = (featherNext + 1) % FEATH_N];
       f.p.set(x, y, z); f.v.randomDirection().multiplyScalar(1.5).addScaledVector(fwd, -2); f.ax.randomDirection(); f.q.setFromAxisAngle(f.ax, Math.random() * 6);
       f.ph = Math.random() * 6; f.life = 2.5; f.sz = 0.5 + r * 0.25;
@@ -1621,12 +2383,17 @@ function wake(x, y, z, r, col, fwd) {
 function applyWorld(w) {
   world = w; const W = WORLDS[w];
   if (!FIXED_SEED) saved.set('world', w);
-  skyShell.visible = w === 'sun'; seaShell.visible = w === 'ocean'; earthShell.visible = sunBall.visible = cloudShell.visible = puffs.visible = w === 'sky';
+  skyShell.visible = w === 'sun'; seaShell.visible = w === 'ocean'; earthShell.visible = cloudShell.visible = puffs.visible = w === 'sky'; sunBall.visible = w === 'sky' || w === 'fantasy';
+  if (w === 'fantasy') ensureFantasy();
+  if (fLand) fLand.visible = w === 'fantasy';
+  spikeMesh.visible = w === 'fantasy'; eyeWhite.color.set(w === 'fantasy' ? '#e8a020' : '#ffffff');
   for (const m of planetMeshes) m.visible = w === 'space';
   spaceShell.visible = earthGlobe.visible = earthAir.visible = moon.visible = asteroids.visible = sats.visible = w === 'space';
   cellShell.visible = nucleus.visible = strandMesh.visible = rungMesh.visible = w === 'cell'; for (const m of mitoMeshes) m.visible = w === 'cell';
   scene.fog.color.copy(W.fog);
   hemi.color.set(W.sky); hemi.groundColor.set(W.ground); sun.color.set(W.light);
+  // Inside the Fantasy world's land, every way is up: light comes mostly from the little sun in the middle.
+  sun.userData.i ??= sun.intensity; sun.intensity = sun.userData.i * (w === 'fantasy' ? 0.35 : 1); sunLight.intensity = w === 'fantasy' ? 1.8 : 0.9;
   corona.material.uniforms.uCol.value.setRGB(...W.corona);
   heatPass.uniforms.uTint.value.set(...W.tint);
   for (const [pts, A, B] of [[dust, W.motesA, W.motesB], [blobs, W.blobsA, W.blobsB]]) {
@@ -1635,10 +2402,10 @@ function applyWorld(w) {
   blobs.material.uniforms.uBubble.value = W.blobBubble ?? W.bubble;
   dust.material.uniforms.uSize.value = W.moteSize;
   WORLD_COLS[w].forEach((c, i) => { palCols[i].copy(c); palCss[i] = '#' + c.getHexString(); });
-  skinOcean.value = w === 'ocean' ? 1 : 0; skinSky.value = w === 'sky' ? 1 : 0; skinCell.value = w === 'cell' ? 1 : 0; skinSpace.value = w === 'space' ? 1 : 0;
+  skinOcean.value = w === 'ocean' ? 1 : 0; skinSky.value = w === 'sky' ? 1 : 0; skinCell.value = w === 'cell' ? 1 : 0; skinSpace.value = w === 'space' ? 1 : 0; skinFantasy.value = w === 'fantasy' ? 1 : 0;
   blobs.material.uniforms.uWisp.value = w === 'sky' ? 1 : 0;
   for (const h of heads) {
-    h.userData.wingGrp.visible = w === 'sun'; h.userData.finGrp.visible = w === 'ocean'; h.userData.pegGrp.visible = w === 'sky'; h.userData.rocketGrp.visible = w === 'space';
+    h.userData.wingGrp.visible = w === 'sun'; h.userData.finGrp.visible = w === 'ocean'; h.userData.pegGrp.visible = w === 'sky'; h.userData.rocketGrp.visible = w === 'space'; h.userData.dragonGrp.visible = w === 'fantasy';
     for (const m of [h.userData.mat, h.userData.mat2]) { m.userData.glow ??= m.emissiveIntensity; m.emissiveIntensity = w === 'ocean' ? m.userData.glow * 0.25 : m.userData.glow; }
   }
   for (const g of document.querySelectorAll('.glow')) g.style.setProperty('--g', `color-mix(in srgb, ${W.glow} 70%, transparent)`);
@@ -1687,8 +2454,9 @@ function kill(s, by, why) {
   const near = player.pos.distanceTo(s.pos);
   if (s === player) { shake = 0.8; noise(0.8, 0.35, 500); sound(220, 0.6, 'sawtooth', 50, 0.12); }
   else if (by === player) { shake = 0.35; noise(0.4, 0.25, 900); sound(523, 0.12, 'square', 784, 0.1); setTimeout(() => sound(784, 0.2, 'square', 1046, 0.1), 90); feed(`You took down ${s.name}`); }
-  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why === 'edge' ? `${s.name} ${world === 'cell' ? 'hit the cell wall' : world === 'space' ? 'hit an asteroid' : 'crashed into the Earth'}` : why === 'earth' ? `${s.name} burned up over the Earth` : PLANETS.some(b => b.id === why) ? `${s.name} crashed into ${PLANETS.find(b => b.id === why).name}` : why === 'sun' ? `${s.name} flew into the sun` : why === 'nucleus' ? `${s.name} hit the nucleus` : why === 'mito' ? `${s.name} hit a mitochondrion` : `${by ? by.name : '?'} took down ${s.name}`); }
+  else { if (near < 60) noise(0.4, 0.15 * (1 - near / 60), 700); feed(why.startsWith('land:') ? `${s.name} ${F_WHY[why.slice(5)]}` : why === 'edge' ? `${s.name} ${world === 'cell' ? 'hit the cell wall' : world === 'space' ? 'hit an asteroid' : 'crashed into the Earth'}` : why === 'earth' ? `${s.name} burned up over the Earth` : PLANETS.some(b => b.id === why) ? `${s.name} crashed into ${PLANETS.find(b => b.id === why).name}` : why === 'sun' ? `${s.name} flew into the sun` : why === 'nucleus' ? `${s.name} hit the nucleus` : why === 'mito' ? `${s.name} hit a mitochondrion` : `${by ? by.name : '?'} took down ${s.name}`); }
   s.killer = by ? by.name : why;
+  heads[s.id].userData.breath.visible = false; s.fire = 0;
 }
 
 function shockwave(p, r) {
@@ -1772,8 +2540,8 @@ function drawMotes(dt) {
 
 // Is a ball at p of radius rad blocked by the edge or another body? (for bot probes)
 function blocked(p, rad, self) {
-  if (p.length() > R - rad - 2) return true;
-  if (world === 'sky' && p.length() < SUN_R + rad + 1.5) return true;
+  if (p.length() > wallR(p) - rad - 2) return true;
+  if ((world === 'sky' || world === 'fantasy') && p.length() < SUN_R + rad + 1.5) return true;
   if (world === 'cell' && (p.length() < NUC_R + rad + 1.5 || mitoHit(p, rad + 1.2))) return true;
   if (world === 'space' && (p.length() < EARTH_R + rad + 1.5 || planetHit(p, rad + 1.5))) return true;
   return nearGrid(segGrid, p.x, p.y, p.z, i => {
@@ -1803,9 +2571,9 @@ function botThink(s) {
     s.mode = 'dodge';
     return;
   }
-  const edge = R - s.pos.length();
+  const edge = wallR(s.pos) - s.pos.length();
   if (edge < 9 + s.r * 3) { s.want.copy(s.pos).multiplyScalar(-1).normalize().addScaledVector(s.fwd, 0.3).normalize(); s.mode = 'edge'; return; }
-  const core = world === 'sky' ? SUN_R : world === 'cell' ? NUC_R : world === 'space' ? EARTH_R : 0;
+  const core = world === 'sky' || world === 'fantasy' ? SUN_R : world === 'cell' ? NUC_R : world === 'space' ? EARTH_R : 0;
   if (core && s.pos.length() < core + 8 + s.r * 3) { s.want.copy(s.pos).normalize().addScaledVector(s.fwd, 0.4).normalize(); s.mode = 'sun'; return; }
 
   // Hunt: cut in front of a nearby smaller snake.
@@ -1964,8 +2732,8 @@ function update(dt) {
   const crash = WORLDS[world].crash;
   for (const s of snakes) {
     if (!s.alive) continue;
-    if (crash && s.pos.length() > R - s.r * 0.5) { kill(s, null, 'edge'); continue; }
-    if (world === 'sky' && s.pos.length() < SUN_R + s.r * 0.6) { kill(s, null, 'sun'); continue; }
+    if (crash && s.pos.length() > wallR(s.pos) - s.r * 0.5) { kill(s, null, world === 'fantasy' ? 'land:' + fWhat(s.pos) : 'edge'); continue; }
+    if ((world === 'sky' || world === 'fantasy') && s.pos.length() < SUN_R + s.r * 0.6) { kill(s, null, 'sun'); continue; }
     if (world === 'space') {
       if (s.pos.length() < EARTH_R + s.r * 0.6) { kill(s, null, 'earth'); continue; }
       const pl = planetHit(s.pos, s.r * 0.6); if (pl) { kill(s, null, pl.id); continue; }
@@ -2010,7 +2778,12 @@ function update(dt) {
 
   // Keep the sky stocked, and let the closing edge swallow what it passes.
   if (stepN % 6 === 0) {
-    for (let k = 0; k < PELLET_CAP; k++) if (pA[k] && pX[k] * pX[k] + pY[k] * pY[k] + pZ[k] * pZ[k] > R * R) killPellet(k);
+    const land = world === 'fantasy', low = (R * 0.75) ** 2;
+    for (let k = 0; k < PELLET_CAP; k++) {
+      if (!pA[k]) continue;
+      const d2 = pX[k] * pX[k] + pY[k] * pY[k] + pZ[k] * pZ[k];
+      if (d2 > R * R || (land && d2 > low && Math.sqrt(d2) > wallR(_v.set(pX[k], pY[k], pZ[k])) - 0.4)) killPellet(k);
+    }
     for (let i = 0; i < 24 && mode === 'feast' && pFieldCount < PELLETS_FIELD; i++) spawnFieldPellet();
   }
 
@@ -2020,12 +2793,12 @@ function update(dt) {
   const alive = snakes.filter(s => s.alive);
   if (!player.alive) {
     const place = alive.length + 1;
-    return finish(false, { title: 'SHOT DOWN', detail: `${player.killer === 'edge' ? (world === 'cell' ? 'You hit the cell wall' : world === 'space' ? 'You hit an asteroid' : 'You crashed into the Earth') : player.killer === 'earth' ? 'You burned up over the Earth' : PLANETS.some(b => b.id === player.killer) ? `You crashed into ${PLANETS.find(b => b.id === player.killer).name}` : player.killer === 'sun' ? 'You flew into the sun' : player.killer === 'nucleus' ? 'You hit the nucleus' : player.killer === 'mito' ? 'You hit a mitochondrion' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
+    return finish(false, { title: 'SHOT DOWN', detail: `${String(player.killer).startsWith('land:') ? 'You ' + F_WHY[player.killer.slice(5)] : player.killer === 'edge' ? (world === 'cell' ? 'You hit the cell wall' : world === 'space' ? 'You hit an asteroid' : 'You crashed into the Earth') : player.killer === 'earth' ? 'You burned up over the Earth' : PLANETS.some(b => b.id === player.killer) ? `You crashed into ${PLANETS.find(b => b.id === player.killer).name}` : player.killer === 'sun' ? 'You flew into the sun' : player.killer === 'nucleus' ? 'You hit the nucleus' : player.killer === 'mito' ? 'You hit a mitochondrion' : `${player.killer} took you down`} · ${place}${ord(place)} of ${FIELD} · ${player.kills} takedown${player.kills === 1 ? '' : 's'}` });
   }
-  if (alive.length === 1) { score = player.mass; return finish(true, { title: 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
+  if (alive.length === 1) { score = player.mass; return finish(true, { title: world === 'fantasy' ? 'LAST DRAGON FLYING' : 'LAST SNAKE FLYING', detail: `Length ${Math.floor(player.mass)} · ${player.kills} takedowns` }); }
   if (clock <= 0) {
     const rank = alive.sort((a, b) => b.mass - a.mass).indexOf(player) + 1;
-    return finish(rank === 1, { title: rank === 1 ? 'SKY KING' : 'THE SKY CLOSED', detail: `Longest of ${alive.length} left: ${rank === 1 ? 'you' : alive[0].name} · you placed ${rank}${ord(rank)} at length ${Math.floor(player.mass)}` });
+    return finish(rank === 1, { title: rank === 1 ? (world === 'fantasy' ? 'DRAGON KING' : 'SKY KING') : 'THE SKY CLOSED', detail: `Longest of ${alive.length} left: ${rank === 1 ? 'you' : alive[0].name} · you placed ${rank}${ord(rank)} at length ${Math.floor(player.mass)}` });
   }
 }
 function toggleInvert() { invert = !invert; saved.set('invert', invert); feed(invert ? 'Inverted: up dips the nose' : 'Not inverted: up raises the nose'); }
@@ -2163,7 +2936,7 @@ function bodyNearness(p) {
   return THREE.MathUtils.clamp(1 - best / 8, 0, 1);
 }
 
-function updateAmbience(p, edgeNear, dt, sunNear = 0) {
+function updateAmbience(p, edgeNear, dt, sunNear = 0, volNear = 0) {
   if (!amb) return;
   ambMuteT -= dt;
   if (ambMuteT <= 0) { ambMuteT = 0.25; ambMuted = saved.get('muted', false); }
@@ -2174,10 +2947,10 @@ function updateAmbience(p, edgeNear, dt, sunNear = 0) {
   amb.hum[1].frequency.setTargetAtTime(73.5 + body * 66, t, 0.1);
   amb.hum[2].frequency.setTargetAtTime(140 + body * 120, t, 0.1);
   const ocean = world === 'ocean';
-  const sky = world === 'sky', cell = world === 'cell', space = world === 'space', crackle = sky ? sunNear : ocean || cell || space ? 0 : edgeNear;
+  const sky = world === 'sky', cell = world === 'cell', space = world === 'space', fantasy = world === 'fantasy', crackle = sky ? sunNear : fantasy ? Math.max(sunNear, on && p.boost ? 0.5 : 0) : ocean || cell || space ? 0 : edgeNear;
   amb.crackGain.gain.setTargetAtTime(on ? crackle * 0.5 : 0, t, 0.1);
   amb.crack.playbackRate.setTargetAtTime(0.8 + crackle * 0.7, t, 0.2);
-  amb.galeGain.gain.setTargetAtTime(on && sky ? edgeNear * 0.7 : 0, t, 0.2);
+  amb.galeGain.gain.setTargetAtTime(on && (sky || fantasy) ? edgeNear * 0.7 : 0, t, 0.2);
   amb.galeLp.frequency.setTargetAtTime(380 + edgeNear * 300, t, 0.3);
   const inCell = cell && (state === 'playing' || state === 'paused') && !ambMuted;
   amb.droneGain.gain.setTargetAtTime(inCell ? 0.05 : 0, t, 0.5);
@@ -2185,14 +2958,14 @@ function updateAmbience(p, edgeNear, dt, sunNear = 0) {
   amb.gurgleGain.gain.setTargetAtTime(on && cell ? edgeNear * 0.6 : 0, t, 0.15);
   amb.surfGain.gain.setTargetAtTime(on && ocean ? edgeNear * 0.55 : 0, t, 0.15);
   const boosting = on && p.boost;
-  amb.windGain.gain.setTargetAtTime(boosting && !space ? 0.16 : 0, t, boosting ? 0.06 : 0.25);
+  amb.windGain.gain.setTargetAtTime(boosting && !space && !fantasy ? 0.16 : 0, t, boosting ? 0.06 : 0.25);
   const inSpace = space && (state === 'playing' || state === 'paused') && !ambMuted;
   amb.voidGain.gain.setTargetAtTime(inSpace ? 0.07 : 0, t, 0.6);
-  amb.roarGain.gain.setTargetAtTime(on && space ? (boosting ? 0.5 : 0.05) : 0, t, boosting ? 0.05 : 0.3);
+  amb.roarGain.gain.setTargetAtTime(on && (space || fantasy) ? (boosting ? (space ? 0.5 : 0.4) : space ? 0.05 : 0) : 0, t, boosting ? 0.05 : 0.3);
   amb.roarLp.frequency.setTargetAtTime(boosting ? 900 : 350, t, 0.15);
   amb.rubbleGain.gain.setTargetAtTime(on && space ? edgeNear * 0.8 : 0, t, 0.15);
-  amb.earthGain.gain.setTargetAtTime(on && space ? sunNear * 0.9 : 0, t, 0.2);
-  amb.earthLp.frequency.setTargetAtTime(110 + sunNear * 120, t, 0.3);
+  amb.earthGain.gain.setTargetAtTime(on && space ? sunNear * 0.9 : on && fantasy ? volNear * 0.9 : 0, t, 0.2);
+  amb.earthLp.frequency.setTargetAtTime(110 + (fantasy ? volNear : sunNear) * 120, t, 0.3);
   amb.windBp.frequency.setTargetAtTime(boosting ? 1500 : 500, t, 0.3);
 }
 
@@ -2225,12 +2998,15 @@ function draw(dt, alpha = 1) {
   let n = 0;
   const a = state === 'playing' ? alpha : 1;
   for (const fl of flukes) fl.visible = false;
-  const feathered = world === 'sky' || world === 'space', helix = world === 'cell';
+  for (const sd of spades) sd.visible = false;
+  const feathered = world === 'sky' || world === 'space', helix = world === 'cell', dragon = world === 'fantasy';
+  let sn = 0;
   for (const b of boosters) b.visible = false;
   let hn = 0;
   for (const s of snakes) {
     if (!s.alive) continue;
     s.ipos.lerpVectors(s.prevPos, s.pos, a); s.iq.slerpQuaternions(s.prevQ, s.q, a);
+    if (dragon) (s.upV ??= new THREE.Vector3()).set(0, 1, 0).applyQuaternion(s.iq);
     const k = Math.max(1, Math.round(s.r * 0.75 / PATH_D));
     const f = THREE.MathUtils.clamp(((s.ipos.x - s.px[s.ph]) * s.fwd.x + (s.ipos.y - s.py[s.ph]) * s.fwd.y + (s.ipos.z - s.pz[s.ph]) * s.fwd.z) / PATH_D, 0, 1);
     const skip = s === player && camMode === 'first' ? 3 : 0;
@@ -2263,7 +3039,14 @@ function draw(dt, alpha = 1) {
         hn++; tail = j; tailI = i;
         continue;
       }
-      if (feathered) {
+      if (dragon) {
+        // Turn each segment along the body with its top up, so the belly stays underneath and the spines on top.
+        const jh = (j + k) % PATH_N;
+        _v2.set(s.px[jh] - s.px[j], s.py[jh] - s.py[j], s.pz[jh] - s.pz[j]);
+        if (_v2.lengthSq() < 1e-8) _v2.copy(s.fwd);
+        _m.lookAt(ORIGIN, _v2.negate(), s.upV).scale(_s).setPosition(_v);
+        if (i % 2 === 0 && sn < SEG_CAP) { spikeMesh.setMatrixAt(sn, _m2.multiplyMatrices(_m, SPIKE_L)); spikeMesh.setColorAt(sn, _c2.copy(palCols[s.c2]).lerp(WHITE, 0.35)); sn++; }
+      } else if (feathered) {
         // Turn each segment along the body (its z toward the head), so the feather rows run head to tail.
         const jh = (j + k) % PATH_N;
         _v2.set(s.px[jh] - s.px[j], s.py[jh] - s.py[j], s.pz[jh] - s.pz[j]);
@@ -2294,6 +3077,15 @@ function draw(dt, alpha = 1) {
       bo.userData.flame.scale.set(1 + (s.thr - 1) * 0.25, 1 + (s.thr - 1) * 0.25, s.thr * fl);
     }
     // The fluke sits on the tail, pointing back along the body, and beats up and down.
+    // The spade on a dragon's tail, pointing back along the body and swaying.
+    const sd = spades[s.id];
+    sd.visible = dragon && tail >= 0;
+    if (sd.visible) {
+      const jf = (tail + k) % PATH_N;
+      _v.set(s.px[tail], s.py[tail], s.pz[tail]); _v2.set(s.px[jf] - _v.x, s.py[jf] - _v.y, s.pz[jf] - _v.z);
+      if (_v2.lengthSq() > 1e-6) { _m.lookAt(ORIGIN, _v2.negate(), s.upV); sd.quaternion.setFromRotationMatrix(_m); }
+      sd.position.copy(_v); sd.scale.setScalar(s.r * 1.3); sd.userData.blade.rotation.y = 0.3 * Math.sin(tNow * 3 + s.id);
+    }
     const fl = flukes[s.id];
     fl.visible = world === 'ocean' && tail >= 0;
     if (fl.visible) {
@@ -2325,6 +3117,26 @@ function draw(dt, alpha = 1) {
     s.flapCos = Math.cos(s.flapPh);
     for (const w of h.userData.wings) w.rotation.z = w.userData.side * (0.15 + (s.boost ? 0.65 : 0.45) * beat);
     for (const w of h.userData.pegs) w.rotation.z = w.userData.side * (0.1 + (s.boost ? 0.8 : 0.6) * beat);
+    if (dragon) {
+      const u = h.userData;
+      for (const w of u.dwings) { w.rotation.z = w.userData.side * (0.05 + (s.boost ? 0.75 : 0.55) * beat); w.rotation.y = w.userData.side * 0.15 * Math.cos(s.flapPh); }
+      u.cape.rotation.x = -(0.7 + 0.25 * Math.sin(tNow * 11 + s.id * 2) + (s.boost ? 0.4 : 0));
+      u.rider.position.y = 0.86 + 0.03 * Math.sin(s.flapPh * 2);
+      // Fire on a boost: a flickering jet from the jaws, throwing embers ahead.
+      s.fire = THREE.MathUtils.damp(s.fire ?? 0, s.boost ? 1 : 0, 9, dt);
+      const flick = 0.85 + 0.15 * Math.sin(tNow * 41 + s.id) + 0.1 * Math.sin(tNow * 27 + s.id * 3);
+      u.breath.visible = s.fire > 0.03;
+      u.breath.scale.set(0.5 + 0.5 * s.fire, 0.5 + 0.5 * s.fire, s.fire * flick * 1.3);
+      if (s.fire > 0.5 && state !== 'paused' && Math.random() < 0.7) {
+        const q = spNext = (spNext + 1) % SPARK_N;
+        _v.copy(s.ipos).addScaledVector(s.fwd, s.r * 2.6);
+        spPos[q * 3] = _v.x; spPos[q * 3 + 1] = _v.y; spPos[q * 3 + 2] = _v.z;
+        _v.randomDirection().multiplyScalar(3).addScaledVector(s.fwd, BOOST + 10);
+        spVel[q * 3] = _v.x; spVel[q * 3 + 1] = _v.y; spVel[q * 3 + 2] = _v.z;
+        spCol[q * 3] = 2.2; spCol[q * 3 + 1] = 0.7 + Math.random() * 0.9; spCol[q * 3 + 2] = 0.15;
+        spLife[q] = 0.3 + Math.random() * 0.35;
+      }
+    }
     for (const f of h.userData.fins) { f.rotation.z = f.userData.side * (-0.25 + 0.3 * beat); f.rotation.y = f.userData.side * 0.25 * Math.cos(s.flapPh); }
   }
   if (world === 'space') {
@@ -2357,6 +3169,10 @@ function draw(dt, alpha = 1) {
       if (d < 9 && sd.beep <= 0) { sd.beep = 1; const v = 0.07 * (1 - d / 9) + 0.02; sound(1320, 0.08, 'sine', 1320, v); setTimeout(() => sound(1320, 0.08, 'sine', 1320, v), 190); }
     }
   }
+  if (dragon && fLand) drawFantasy(dt);
+  breathMat.uniforms.uTime.value = breathCore.uniforms.uTime.value = tNow;
+  spikeMesh.count = sn;
+  if (sn) { spikeMesh.instanceMatrix.needsUpdate = true; spikeMesh.instanceColor.needsUpdate = true; }
   strandMesh.count = hn * 2; rungMesh.count = hn;
   if (hn) { strandMesh.instanceMatrix.needsUpdate = rungMesh.instanceMatrix.needsUpdate = true; strandMesh.instanceColor.needsUpdate = rungMesh.instanceColor.needsUpdate = true; }
   if (helix) {
@@ -2399,7 +3215,7 @@ function draw(dt, alpha = 1) {
 
   // Fish: each school swims a slow looping path; each fish holds its place in the school, and
   // darts away from the player's head when it comes close.
-  fish.visible = world === 'ocean'; birds.visible = world === 'sky'; proteins.visible = world === 'cell';
+  fish.visible = world === 'ocean'; birds.visible = world === 'sky' || world === 'fantasy'; proteins.visible = world === 'cell';
   const flock = fish.visible ? fish : birds.visible ? birds : proteins.visible ? proteins : null;
   const prot = flock === proteins;
   if (flock) {
@@ -2467,10 +3283,10 @@ function draw(dt, alpha = 1) {
   sparks.geometry.attributes.color.needsUpdate = true;
 
   // The edge of the sky glows brighter as you near it.
-  const shell = world === 'sun' ? skyShell : world === 'ocean' ? seaShell : world === 'sky' ? earthShell : world === 'space' ? spaceShell : cellShell;
-  shell.scale.setScalar(R ?? R_START);
+  const shell = world === 'sun' ? skyShell : world === 'ocean' ? seaShell : world === 'sky' ? earthShell : world === 'space' ? spaceShell : world === 'fantasy' ? fTerrain : cellShell;
+  if (world !== 'fantasy') shell.scale.setScalar(R ?? R_START);
   if (world === 'sky') { cloudShell.scale.setScalar(R ?? R_START); cloudAngle.value = tNow * 0.006; puffs.rotation.y = tNow * 0.01; }
-  const edge = player ? R - player.pos.length() : 99;
+  const edge = player ? wallR(player.pos) - player.pos.length() : 99;
   shell.material.uniforms.uTime.value = tNow;
   plasmaTime.value = tNow;
   shell.material.uniforms.uHeat.value = THREE.MathUtils.damp(shell.material.uniforms.uHeat.value, Math.max(0, 1 - edge / 18), 6, dt);
@@ -2509,16 +3325,16 @@ function draw(dt, alpha = 1) {
     if (under !== draw.under) { draw.under = under; muffle(under); }
     heatAmp.value = (1 - camOut * 0.85) * WORLDS[world].amp;
     // The screen's edges glow red on the side facing the nearest wall.
-    const near = state === 'playing' && p.alive && !p.air ? Math.pow(THREE.MathUtils.clamp(1 - (R - p.ipos.length()) / 18, 0, 1), 1.3) : 0;
+    const near = state === 'playing' && p.alive && !p.air ? Math.pow(THREE.MathUtils.clamp(1 - (wallR(p.ipos) - p.ipos.length()) / 18, 0, 1), 1.3) : 0;
     _v.copy(p.ipos).normalize().applyQuaternion(_qi.copy(camera.quaternion).invert());
     const ahead = Math.max(0, -_v.z) * 0.8;
     const glow = { l: Math.max(0, -_v.x), r: Math.max(0, _v.x), t: Math.max(0, _v.y), b: Math.max(0, -_v.y) };
     for (const k in glow) $(`glow-${k}`).style.opacity = Math.min(1, near * (glow[k] + ahead)).toFixed(3);
     // Above the water the waves stay audible, fading with height.
     const surfNear = world === 'ocean' && p.air && state === 'playing' ? THREE.MathUtils.clamp(1 - (p.ipos.length() - R) / 25, 0, 1) * 0.8 : near;
-    const coreR = world === 'sky' ? SUN_R : world === 'cell' ? NUC_R : world === 'space' ? EARTH_R : 0;
+    const coreR = world === 'sky' || world === 'fantasy' ? SUN_R : world === 'cell' ? NUC_R : world === 'space' ? EARTH_R : 0;
     const sunNear = coreR && p.alive ? Math.pow(THREE.MathUtils.clamp(1 - (p.ipos.length() - coreR) / (world === 'space' ? 18 : 14), 0, 1), 1.3) : 0;
-    updateAmbience(p, surfNear, dt, sunNear);
+    updateAmbience(p, surfNear, dt, sunNear, world === 'fantasy' ? volcanoNear(p) : 0);
     const fov = (camMode === 'first' ? 78 : 72) + (p.boost && p.alive ? 16 : 0);
     fovNow = THREE.MathUtils.damp(fovNow, fov, 6, dt);
     if (Math.abs(camera.fov - fovNow) > 0.01) { camera.fov = fovNow; camera.updateProjectionMatrix(); }
@@ -2568,7 +3384,7 @@ function drawRadar(p) {
   g.beginPath(); g.moveTo(C, 8); g.lineTo(C, W - 8); g.moveTo(8, C); g.lineTo(W - 8, C); g.stroke();
   _qi.copy(p.q).invert();
   // The edge of the sky, where it cuts the radar's reach.
-  const edge = R - p.pos.length();
+  const edge = wallR(p.pos) - p.pos.length();
   if (edge < RANGE) { _v.copy(p.pos).normalize().applyQuaternion(_qi); const a = Math.atan2(_v.x, -_v.z); g.strokeStyle = PALETTE.red; g.lineWidth = 6; g.beginPath(); g.arc(C, C, (C - 6) * Math.max(0.1, edge / RANGE), a - Math.PI / 2 - 0.7, a - Math.PI / 2 + 0.7); g.stroke(); }
   for (const s of snakes) {
     if (!s.alive || s === p) continue;
