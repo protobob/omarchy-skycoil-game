@@ -1261,7 +1261,7 @@ function nearGrid(g, x, y, z, fn) {
 }
 
 // ---- world state ----
-let snakes = [], player, R, clock, camMode = saved.get('view', 'over') === 'first' ? 'first' : 'over', mouseOn = false, mouseDown = false;
+let snakes = [], player, R, clock, camMode = saved.get('view', 'over') === 'first' ? 'first' : 'over', mouseOn = false, mouseDown = false, padLock = null;
 let mode = 'growth',   // the one mode: everyone grows on their own, takedowns steal length (the orb-eating Feast mode is gone)
    invert = saved.get('invert', true), boostArmed = false, padX = 0, padY = 0, feedT = 0, stepN = 0, endTimer = -1;
 const SEG_CAP = FIELD * MAX_SEGS + 64;
@@ -2297,8 +2297,13 @@ function build() {
   applyWorld(world);
   setMode(mode);
   addEventListener('keydown', startAmbience); renderer.domElement.addEventListener('pointerdown', startAmbience);
-  renderer.domElement.addEventListener('pointermove', e => { mouseOn = true; mouseDown = (e.buttons & 1) === 1; });
-  renderer.domElement.addEventListener('pointerdown', e => { if (e.button === 0) mouseDown = true; });
+  // Once the controller is in use, the mouse is ignored (a nudged desk mouse must not grab the steering) until it's
+  // clearly picked up again: a deliberate sweep across the screen, or a click.
+  renderer.domElement.addEventListener('pointermove', e => {
+    if (padLock) { padLock.moved += Math.hypot(e.movementX, e.movementY); if (padLock.moved < 200) return; padLock = null; }
+    mouseOn = true; mouseDown = (e.buttons & 1) === 1;
+  });
+  renderer.domElement.addEventListener('pointerdown', e => { padLock = null; if (e.button === 0) mouseDown = true; });
   addEventListener('pointerup', e => { if (e.button === 0) mouseDown = false; });
   addEventListener('blur', () => { mouseDown = false; });
 }
@@ -3130,6 +3135,10 @@ function pollPad() {
   if (flick && flick !== pollPad.flick) { const code = flick > 0 ? 'ArrowRight' : 'ArrowLeft'; dispatchEvent(new KeyboardEvent('keydown', { code, key: code })); dispatchEvent(new KeyboardEvent('keyup', { code, key: code })); }
   pollPad.flick = flick;
   const map = [[12, 'ArrowUp'], [13, 'ArrowDown'], [0, 'Space'], [9, 'Escape'], [4, 'PadL1'], [5, 'PadR1'], [3, 'KeyC'], [7, 'Space'], [8, 'KeyI'], [14, 'ArrowLeft'], [15, 'ArrowRight'], [1, 'PadB'], [2, 'PadX']];
+  if (pad && (Math.abs(padX) > 0.3 || Math.abs(padY) > 0.3 || pad.buttons.some(b => b.pressed))) {
+    if (!padLock) { padLock = { moved: 0 }; mouseOn = false; mouseDown = false; }
+    padLock.moved = 0;                                   // keep the lock while the pad is being used
+  }
   for (const [b, code] of map) {
     const down = !!pad?.buttons[b]?.pressed, key = b + code;
     if (down && !_pads.has(key)) { _pads.add(key); dispatchEvent(new KeyboardEvent('keydown', { code, key: code })); }
