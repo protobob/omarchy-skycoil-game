@@ -22,6 +22,8 @@ omarchy games vibes install https://github.com/protobob/omarchy-skycoil-game
 
 ## Controls
 
+### Keyboard and mouse
+
 | Key | Action |
 | --- | --- |
 | Mouse or WASD / arrows | Steer |
@@ -34,7 +36,18 @@ omarchy games vibes install https://github.com/protobob/omarchy-skycoil-game
 | M | Sound on or off |
 | ? | All controls |
 
-A gamepad works too.
+### Controller
+
+| Button | Action |
+| --- | --- |
+| Left stick or D-pad | Steer |
+| A or right trigger | Boost |
+| L1 / R1 (LB / RB) | Roll |
+| Y | Over-the-head or first-person view |
+| Back / Select | Invert up and down |
+| Start | Pause |
+
+A starts a round from the title screen.
 
 ## Credits
 
