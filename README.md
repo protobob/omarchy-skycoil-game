@@ -45,7 +45,9 @@ omarchy games vibes install https://github.com/protobob/omarchy-skycoil-game
 | L1 / R1 (LB / RB) | Roll |
 | Y | Over-the-head or first-person view |
 | Back / Select | Invert up and down |
-| Start | Pause |
+| Start | Pause (and back to Game Vibes from the title) |
+| B | Main menu (paused or after a round) |
+| X | Back to Game Vibes (paused) |
 
 A starts a round from the title screen.
 
