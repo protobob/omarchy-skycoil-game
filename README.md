@@ -1,5 +1,7 @@
 # Skycoil
 
+![Skycoil in six of its worlds: ocean, sun, sky, cell, space and fantasy](screenshot.jpg)
+
 A 3D snake game for [Omarchy](https://omarchy.org)'s Game Vibes. Fly inside a sphere that closes in, grow long, and make the other snakes crash into you. Take one down and its length is yours. Last snake flying wins, or the longest when the sky closes in.
 
 Seven worlds, each opened by winning a round in the one before:
